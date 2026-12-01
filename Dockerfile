@@ -32,7 +32,7 @@ RUN apt-get update \
 
 FROM plugin-builder AS connect-disconnect-plugin
 
-ARG CONNECT_DISCONNECT_PLUGIN_COMMIT=7c958d8b33a87a06b5a8fa096397fc623494013a
+ARG CONNECT_DISCONNECT_PLUGIN_COMMIT=abac28655e5bfad7f9ac63dce9f488d74cb3066b
 
 WORKDIR /usr/src/app/connect-disconnect-script-openvpn
 RUN git clone https://github.com/balena-io-modules/connect-disconnect-script-openvpn.git . \
@@ -45,7 +45,7 @@ RUN git clone https://github.com/balena-io-modules/connect-disconnect-script-ope
 
 FROM plugin-builder AS learn-address-plugin
 
-ARG LEARN_ADDRESS_PLUGIN_COMMIT=8181b15c11dcbf437d1ea53eebf1dec75082f495
+ARG LEARN_ADDRESS_PLUGIN_COMMIT=c2939d4f4ebf694666b6d761c253cc72dbc7bc89
 
 WORKDIR /usr/src/app/learn-address-script-openvpn
 RUN git clone https://github.com/balena-io-modules/learn-address-script-openvpn.git . \
@@ -58,10 +58,10 @@ RUN git clone https://github.com/balena-io-modules/learn-address-script-openvpn.
 
 FROM plugin-builder AS auth-plugin
 
-ARG OAS_PLUGIN_COMMIT=623982a5d63dd2b7b2b9f9295d10d96a56d58894
+ARG OAS_PLUGIN_COMMIT=c2a32ddf477497da4241e257a3c1361e5da2894d
 
 WORKDIR /usr/src/app/auth-script-openvpn
-RUN git clone https://github.com/fac/auth-script-openvpn.git . \
+RUN git clone https://github.com/balena-io-modules/auth-script-openvpn.git . \
 	&& git checkout ${OAS_PLUGIN_COMMIT} \
 	&& C_INCLUDE_PATH=/usr/include/openvpn/ make plugin
 
@@ -225,5 +225,11 @@ RUN chmod +x /usr/src/app/openvpn/scripts/learn-address.sh \
 	&& mkdir -p /var/lib/openvpn/tc-state /var/log/openvpn \
 	&& chmod 700 /var/lib/openvpn/tc-state \
 	&& chown nobody:nogroup /var/lib/openvpn/tc-state /var/log/openvpn
+
+# openvpn runs the plugins' scripts as nobody, and the plugins treat a script they can't start as an error
+RUN for script in auth client-connect-disconnect.sh learn-address.sh; do \
+		test -n "$(find -L "/etc/openvpn/scripts/${script}" -perm -o+x)" \
+		|| { echo "/etc/openvpn/scripts/${script} is not executable by others" >&2; exit 1; }; \
+	done
 
 ENTRYPOINT [ "/etc/s6-overlay/scripts/entry.sh" ]
