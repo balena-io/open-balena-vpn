@@ -451,6 +451,11 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 		this.emit('manager:connect');
 	}
 
+	public disconnect() {
+		// The typings don't say so, but there's no socket until connect() has been called
+		(this.connector.getSocket() as net.Socket | undefined)?.destroy();
+	}
+
 	public async exec(command: string) {
 		await this.connector.send(command);
 	}

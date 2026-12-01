@@ -92,16 +92,6 @@ class ServiceInstance {
 		}
 	}
 
-	public async wrap(
-		{ ipAddress }: { ipAddress: string | undefined },
-		func: (serviceInstance: this) => void,
-	) {
-		await this.register(ipAddress);
-		func(this);
-		await this.scheduleHeartbeat();
-		return this;
-	}
-
 	public getId(): number {
 		if (this._id == null) {
 			throw new ServiceRegistrationError('Not Registered');
