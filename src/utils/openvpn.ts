@@ -362,8 +362,24 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 			(await fs.promises.readFile(this.pidFile, 'utf8')).replace(/\D/g, ''),
 			10,
 		);
+		if (!(pid > 0)) {
+			// process.kill(0) would signal our own process group
+			return;
+		}
+		// The pid may belong to another process by now, so only signal the openvpn that wrote this file
+		let cmdline: string;
+		try {
+			cmdline = await fs.promises.readFile(`/proc/${pid}/cmdline`, 'utf8');
+		} catch {
+			// no such process
+			return;
+		}
+		if (!cmdline.split('\0').includes(this.pidFile)) {
+			return;
+		}
 		/** Signal 0 can be used to check the existence of the PID */
 		const SIGPING = 0 as const;
+		// Returns whether the process exists
 		const kill = (signal?: typeof SIGPING | 'SIGTERM' | 'SIGKILL') => {
 			try {
 				return process.kill(pid, signal);
@@ -373,14 +389,14 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 		};
 
 		const start = Date.now();
-		let error = kill('SIGTERM');
-		while (!error) {
+		let alive = kill('SIGTERM');
+		while (alive) {
 			await setTimeout(100);
 			const elapsedTime = Date.now() - start;
 			if (elapsedTime < TERM_TIMEOUT) {
-				error = kill(SIGPING);
+				alive = kill(SIGPING);
 			} else if (elapsedTime < KILL_TIMEOUT) {
-				error = kill('SIGKILL');
+				alive = kill('SIGKILL');
 			} else {
 				throw new TimeoutError('orphan openvpn process did not go away');
 			}

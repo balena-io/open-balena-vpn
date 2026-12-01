@@ -24,17 +24,27 @@ import http from 'http';
 import type { CompletedRequest } from 'mockttp';
 import vpnClient from 'openvpn-client';
 import { ProxyAgent } from 'undici';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 
 chai.use(chaiAsPromised);
 const { expect } = chai;
 
 import { apiServer } from '../src/api.ts';
 import { service } from '../src/utils/service.ts';
-import type { VpnManager } from '../src/utils/openvpn.ts';
+import { VpnManager } from '../src/utils/openvpn.ts';
+import { Netmask } from '../src/utils/netmask.ts';
 
 import proxyWorker from '../src/proxy-worker.ts';
 import vpnWorker from '../src/vpn-worker.ts';
-import { VPN_API_PORT } from '../src/utils/config.ts';
+import {
+	VPN_API_PORT,
+	VPN_BASE_IP,
+	VPN_BASE_MANAGEMENT_PORT,
+	VPN_BASE_MASK,
+	VPN_BASE_PORT,
+	VPN_INSTANCE_SUBNET_BITMASK,
+} from '../src/utils/config.ts';
 import { optionalVar } from '@balena/env-parsing';
 import { apiHostname, mockApi, startMockApi, stopMockApi } from './mock-api.ts';
 
@@ -508,5 +518,85 @@ describe('VPN proxy', function () {
 				expect((await scope.getSeenRequests()).length).to.be.greaterThan(0);
 			});
 		});
+	});
+});
+
+describe('orphaned openvpn', function () {
+	this.timeout(30 * 1000);
+
+	// A second instance, so that the worker's openvpn is left alone
+	const instanceId = 2;
+	const createManager = () =>
+		new VpnManager(
+			instanceId,
+			VPN_BASE_PORT + instanceId,
+			VPN_BASE_MANAGEMENT_PORT + instanceId,
+			new Netmask(VPN_BASE_IP, VPN_BASE_MASK).split(
+				VPN_INSTANCE_SUBNET_BITMASK,
+			)[instanceId - 1],
+		);
+	const waitForExit = (vpn: VpnManager) =>
+		new Promise<void>((resolve) => {
+			vpn.once('process:exit', () => {
+				resolve();
+			});
+		});
+	const stop = async (vpn: VpnManager) => {
+		const exited = waitForExit(vpn);
+		vpn.stop();
+		await exited;
+	};
+
+	it('should start after a killed openvpn left its pid file behind', async () => {
+		const killed = createManager();
+		await killed.start();
+		const exited = waitForExit(killed);
+		process.kill(killed.pid()!, 'SIGKILL');
+		await exited;
+
+		const vpn = createManager();
+		try {
+			await vpn.start();
+		} finally {
+			await stop(vpn);
+		}
+	});
+
+	it('should wait for a running openvpn to exit before starting', async () => {
+		const orphan = createManager();
+		await orphan.start();
+		let orphanExited = false;
+		void waitForExit(orphan).then(() => {
+			orphanExited = true;
+		});
+
+		const vpn = createManager();
+		try {
+			await vpn.start();
+			expect(orphanExited).to.equal(true);
+		} finally {
+			await stop(vpn);
+		}
+	});
+
+	it('should not signal a process that is not the openvpn of the pid file', async () => {
+		// As if the pid in a stale pid file had been reused
+		const other = spawn('sleep', ['30']);
+		try {
+			await fs.promises.writeFile(
+				`/var/run/openvpn/server-${instanceId}.pid`,
+				`${other.pid}\n`,
+			);
+			const vpn = createManager();
+			try {
+				await vpn.start();
+			} finally {
+				await stop(vpn);
+			}
+			expect(other.exitCode).to.equal(null);
+			expect(other.signalCode).to.equal(null);
+		} finally {
+			other.kill('SIGKILL');
+		}
 	});
 });
