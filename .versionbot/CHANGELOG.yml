@@ -1,4 +1,53 @@
 - commits:
+    - subject: Check at build time that openvpn can run the plugin scripts
+      hash: a615f2ec8629245ee08cbff7cd46cec2fc5a0d2c
+      body: |
+        The plugins now treat a script they can't start as an error, so a
+        script that isn't executable would reject every connecting client (auth
+        and connect-disconnect) or leave every device unreachable
+        (learn-address). openvpn runs the scripts as nobody, so the build now
+        fails unless all three are executable by others.
+
+        https://balena.fibery.io/Work/Project/3083
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+    - subject: Update the openvpn plugins to start their scripts with `posix_spawn`
+      hash: b5e2d266d49772bcbd5b6ba95aadd52412ba1a43
+      body: |
+        The auth, connect-disconnect and learn-address plugins forked twice for
+        every event and waited for the first child, from openvpn's only thread.
+        Each fork copies the page tables for all of openvpn's memory, so the
+        cost grows with the number of clients on the instance, and every client
+        of that instance waits while openvpn is blocked in it. The new versions
+        start the scripts with `posix_spawn` and reap them without blocking, so
+        a call takes a fraction of a millisecond instead of tens of
+        milliseconds for an openvpn with a large heap.
+
+        The auth plugin now comes from the balena-io-modules fork, which also
+        fixes how the plugins copy their script arguments.
+
+        A script that can't be started is now an error: the auth and
+        connect-disconnect plugins reject the connecting client, and the
+        learn-address plugin leaves the address unlearned, so the device stays
+        connected but unreachable. Previously the failure went unnoticed in the
+        forked child, or left the auth pending until `hand-window`.
+
+        Versions: auth-script-openvpn v0.0.3, connect-disconnect-script-openvpn
+        v0.0.3, learn-address-script-openvpn v0.0.4.
+
+        https://balena.fibery.io/Work/Project/3083
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+  version: 12.5.1
+  title: ""
+  date: 2026-12-01T23:06:42.669Z
+- commits:
     - subject: Stop setting up proxy tunnels for clients that have gone away
       hash: c76f313857841b9a194d430dea06aa552d85a200
       body: |
