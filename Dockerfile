@@ -226,4 +226,10 @@ RUN chmod +x /usr/src/app/openvpn/scripts/learn-address.sh \
 	&& chmod 700 /var/lib/openvpn/tc-state \
 	&& chown nobody:nogroup /var/lib/openvpn/tc-state /var/log/openvpn
 
+# openvpn runs the plugins' scripts as nobody, and the plugins treat a script they can't start as an error
+RUN for script in auth client-connect-disconnect.sh learn-address.sh; do \
+		test -n "$(find -L "/etc/openvpn/scripts/${script}" -perm -o+x)" \
+		|| { echo "/etc/openvpn/scripts/${script} is not executable by others" >&2; exit 1; }; \
+	done
+
 ENTRYPOINT [ "/etc/s6-overlay/scripts/entry.sh" ]
