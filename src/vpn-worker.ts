@@ -220,7 +220,7 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 		await vpn.connect();
 		await vpn.enableBytecountReporting(VPN_BYTECOUNT_INTERVAL);
 		await vpn.releaseHold();
-		this.logger.info(`management hold released`);
+		this.logger.info(`management hold released, openvpn initialised`);
 		if (this.stopping) {
 			// Draining started meanwhile, so the haproxy server must stay in drain mode
 			return false;
@@ -243,6 +243,12 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 			if (isVerbose()) {
 				console.debug(data);
 			}
+		});
+
+		vpn.on('manager:close', (err) => {
+			this.logger.warning(
+				`management connection closed${err != null ? ` (${err.message})` : ''}`,
+			);
 		});
 
 		vpn.on('log', (level, message) => {
