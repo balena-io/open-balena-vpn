@@ -15,7 +15,7 @@
 	along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import pTimeout, { TimeoutError } from 'p-timeout';
+import { TimeoutError } from 'p-timeout';
 import type { ChildProcess } from 'child_process';
 import { spawn } from 'child_process';
 import split from 'split';
@@ -90,6 +90,50 @@ const SECONDS = 1000;
 const STARTUP_TIMEOUT = 5 * SECONDS;
 const TERM_TIMEOUT = 5 * SECONDS;
 const KILL_TIMEOUT = TERM_TIMEOUT * 2;
+const CONNECT_ATTEMPT_TIMEOUT = 1 * SECONDS;
+const CONNECT_RETRY_DELAY = 100;
+
+const canConnect = (port: number, host: string, timeout: number) =>
+	new Promise<boolean>((resolve) => {
+		const socket = net.connect(port, host);
+		socket.setTimeout(timeout);
+		socket.on('connect', () => {
+			socket.end();
+			resolve(true);
+		});
+		for (const event of ['error', 'timeout']) {
+			socket.on(event, () => {
+				socket.destroy();
+				resolve(false);
+			});
+		}
+	});
+
+/** Resolves once the port accepts connections, or throws a `TimeoutError` after `timeout` ms */
+export const waitForPort = async (
+	port: number,
+	host: string,
+	timeout: number,
+) => {
+	const deadline = Date.now() + timeout;
+	// Clamp waits to the time left so that they can't run past the deadline, but to at least 1ms
+	// since `socket.setTimeout(0)` would disable the attempt's timeout
+	const remaining = () => Math.max(deadline - Date.now(), 1);
+	while (
+		!(await canConnect(
+			port,
+			host,
+			Math.min(CONNECT_ATTEMPT_TIMEOUT, remaining()),
+		))
+	) {
+		if (Date.now() >= deadline) {
+			throw new TimeoutError(
+				`${host}:${port} did not accept connections within ${timeout}ms`,
+			);
+		}
+		await setTimeout(Math.min(CONNECT_RETRY_DELAY, remaining()));
+	}
+};
 
 export declare interface VpnManagerEvents {
 	on(event: 'process:error', callback?: (err: Error) => void): this;
@@ -364,35 +408,7 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 		this.process.on('exit', (code, signal) => {
 			this.emit('process:exit', code, signal);
 		});
-		await this.waitForStart();
-	}
-
-	private async waitForStart(since: number = Date.now()) {
-		try {
-			await pTimeout(
-				new Promise<void>((resolve, reject) => {
-					const socket = new net.Socket();
-					const errorHandler = () => {
-						socket.destroy();
-						reject(new Error('socket not ready'));
-					};
-					const readyHandler = () => {
-						socket.end();
-						resolve();
-					};
-					socket.on('ready', readyHandler);
-					socket.on('error', errorHandler);
-					socket.on('timeout', errorHandler);
-					socket.connect(this.mgtPort, this.mgtHost);
-				}),
-				{ milliseconds: STARTUP_TIMEOUT - (Date.now() - since) },
-			);
-		} catch (err) {
-			if (err instanceof TimeoutError) {
-				throw err;
-			}
-			await this.waitForStart(since);
-		}
+		await waitForPort(this.mgtPort, this.mgtHost, STARTUP_TIMEOUT);
 	}
 
 	public pid() {
