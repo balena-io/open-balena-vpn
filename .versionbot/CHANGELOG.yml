@@ -1,4 +1,33 @@
 - commits:
+    - subject: Stop waiting for openvpn to start from looping without end
+      hash: 87423d522832936071dcfd20e10b39d15adb15bd
+      body: |
+        `waitForStart` retried connecting to the management port straight away
+        after each failure, giving each attempt the time left before
+        `STARTUP_TIMEOUT` as its p-timeout. When an attempt started at or after
+        that deadline, which depends on timing, p-timeout rejected with a
+        `TypeError` for the non-positive timeout rather than a `TimeoutError`,
+        so the attempts carried on recursing without a pause and without end,
+        each opening another socket, until the process ran out of memory. This
+        happens whenever an openvpn doesn't open its management port in time,
+        e.g. because it exited at startup.
+
+        Waiting is now a loop that probes the port every 100 ms and throws a
+        `TimeoutError` once the deadline has passed. Each probe's socket
+        timeout (at most 1 s) and each pause are limited to the time left, so
+        waiting doesn't overrun the deadline. It's a separate `waitForPort` so
+        that it can be tested without openvpn.
+
+        https://balena.fibery.io/Work/Project/3083
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+  version: 12.5.2
+  title: ""
+  date: 2026-12-03T02:19:02.982Z
+- commits:
     - subject: Check at build time that openvpn can run the plugin scripts
       hash: a615f2ec8629245ee08cbff7cd46cec2fc5a0d2c
       body: |
