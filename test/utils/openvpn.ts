@@ -20,11 +20,13 @@ import 'mocha';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import net from 'node:net';
+import readline from 'node:readline';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { TimeoutError } from 'p-timeout';
 
-import { waitForPort } from '../../src/utils/openvpn.ts';
+import { Netmask } from '../../src/utils/netmask.ts';
+import { VpnManager, waitForPort } from '../../src/utils/openvpn.ts';
 
 // A port that nothing listens on
 const getClosedPort = async () => {
@@ -123,6 +125,199 @@ export default () => {
 				}
 				listener.kill('SIGKILL');
 			}
+		});
+	});
+
+	describe('management interface', () => {
+		let server: net.Server;
+		let connection: net.Socket;
+		let manager: VpnManager;
+		/** The command lines the fake management interface has received */
+		let commands: AsyncIterator<string>;
+		const nextCommand = async () => (await commands.next()).value;
+
+		beforeEach(async () => {
+			server = net.createServer().listen(0, '127.0.0.1');
+			await once(server, 'listening');
+			const { port } = server.address() as net.AddressInfo;
+			manager = new VpnManager(1, 0, port, new Netmask('10.240.0.0', 24));
+			const [[socket]] = await Promise.all([
+				once(server, 'connection') as Promise<[net.Socket]>,
+				manager.connect(),
+			]);
+			connection = socket;
+			commands = readline
+				.createInterface({ input: connection })
+				[Symbol.asyncIterator]();
+		});
+
+		afterEach(async () => {
+			connection.destroy();
+			server.close();
+			await once(server, 'close');
+		});
+
+		it('should resolve with SUCCESS and reject with ERROR replies, in order', async () => {
+			const bytecount = manager.exec('bytecount 60');
+			const killError = manager.killClient('abc').then(
+				() => undefined,
+				(e: Error) => e,
+			);
+			expect(await nextCommand()).to.equal('bytecount 60');
+			expect(await nextCommand()).to.equal('kill abc');
+			connection.write(
+				"SUCCESS: bytecount interval changed\r\nERROR: common name 'abc' not found\r\n",
+			);
+			expect(await bytecount).to.equal('SUCCESS: bytecount interval changed');
+			const err = await killError;
+			expect(err).to.be.instanceOf(Error);
+			expect(err?.message).to.equal(
+				"'kill abc' failed: ERROR: common name 'abc' not found",
+			);
+		});
+
+		it('should emit notifications that arrive between and around replies', async () => {
+			const bytecounts: unknown[] = [];
+			manager.on('client:bytecount', (clientId, data) => {
+				bytecounts.push([clientId, data]);
+			});
+			const established = once(manager, 'client:established');
+			const bytecount = manager.enableBytecountReporting(60);
+			expect(await nextCommand()).to.equal('bytecount 60');
+			connection.write(
+				'>BYTECOUNT_CLI:3,100,200\r\n>CLIENT:ESTABLISHED,3\r\n>CLIENT:ENV,common_name=a',
+			);
+			// Give the rest of the line its own chunk
+			await setTimeout(50);
+			connection.write(
+				'bc\r\n>CLIENT:ENV,END\r\nSUCCESS: bytecount interval changed\r\n',
+			);
+			await bytecount;
+			expect(await established).to.deep.equal([3, { common_name: 'abc' }]);
+			expect(bytecounts).to.deep.equal([
+				[3, { bytes_received: 100, bytes_sent: 200 }],
+			]);
+		});
+
+		it("should keep a timed-out command's place so its late reply isn't taken by the next", async () => {
+			const firstError = manager.exec('first', 100).then(
+				() => undefined,
+				(e: Error) => e,
+			);
+			const second = manager.exec('second');
+			expect(await nextCommand()).to.equal('first');
+			expect(await nextCommand()).to.equal('second');
+			expect(await firstError).to.be.instanceOf(TimeoutError);
+			connection.write('SUCCESS: first\r\nSUCCESS: second\r\n');
+			expect(await second).to.equal('SUCCESS: second');
+		});
+
+		it('should reject pending and later commands once the connection closes', async () => {
+			const closed = once(manager, 'manager:close');
+			const pendingError = manager.exec('bytecount 60').then(
+				() => undefined,
+				(e: Error) => e,
+			);
+			expect(await nextCommand()).to.equal('bytecount 60');
+			connection.destroy();
+			const err = await pendingError;
+			expect(err).to.be.instanceOf(Error);
+			expect(err?.message).to.equal(
+				"management connection closed before the reply to 'bytecount 60'",
+			);
+			await closed;
+
+			let laterError;
+			try {
+				await manager.exec('hold release');
+			} catch (e) {
+				laterError = e;
+			}
+			expect(laterError).to.be.instanceOf(Error);
+			expect(laterError.message).to.equal(
+				'not connected to the management interface',
+			);
+		});
+
+		it('should keep a multi-byte character that is split across chunks', async () => {
+			const lines: string[] = [];
+			manager.on('manager:data', (line) => {
+				lines.push(line);
+			});
+			const bytes = Buffer.from('>INFO:café\r\n');
+			const split = bytes.indexOf(Buffer.from('é')) + 1;
+			connection.write(bytes.subarray(0, split));
+			// Give the rest of the character its own chunk
+			await setTimeout(50);
+			connection.write(bytes.subarray(split));
+			await once(manager, 'manager:data');
+			expect(lines).to.deep.equal(['>INFO:café']);
+		});
+
+		it('should refuse commands that openvpn would not reply to', async () => {
+			for (const command of [
+				'kill abc\nsignal SIGTERM',
+				'kill abc\r',
+				'',
+				'  ',
+				'# comment',
+				'; comment',
+			]) {
+				let err;
+				try {
+					await manager.exec(command);
+				} catch (e) {
+					err = e;
+				}
+				expect(err, JSON.stringify(command)).to.be.instanceOf(Error);
+				expect(err.message).to.equal(
+					'management commands must be a single line that is not empty or a comment',
+				);
+			}
+			// None of them was sent
+			const bytecount = manager.exec('bytecount 60');
+			expect(await nextCommand()).to.equal('bytecount 60');
+			connection.write('SUCCESS: bytecount interval changed\r\n');
+			await bytecount;
+		});
+
+		it('should only finish releasing the hold once openvpn reports that it has initialised', async () => {
+			let released = false;
+			const release = manager.releaseHold().then(() => {
+				released = true;
+			});
+			expect(await nextCommand()).to.equal('state on');
+			connection.write('SUCCESS: real-time state notification set to ON\r\n');
+			expect(await nextCommand()).to.equal('hold release');
+			connection.write(
+				'SUCCESS: hold release succeeded\r\n>STATE:1700000000,ASSIGN_IP,,100.64.0.1,,,,\r\n',
+			);
+			// openvpn still has to load plugins, open the tun device and bind the VPN port
+			await setTimeout(100);
+			expect(released).to.equal(false);
+			connection.write(
+				'>STATE:1700000001,CONNECTED,SUCCESS,100.64.0.1,,,,\r\n',
+			);
+			await release;
+			expect(manager.listenerCount('manager:data')).to.equal(1);
+			expect(manager.listenerCount('manager:close')).to.equal(0);
+		});
+
+		it('should fail to release the hold if the connection closes before openvpn has initialised', async () => {
+			const releaseError = manager.releaseHold().then(
+				() => undefined,
+				(e: Error) => e,
+			);
+			expect(await nextCommand()).to.equal('state on');
+			connection.write('SUCCESS: real-time state notification set to ON\r\n');
+			expect(await nextCommand()).to.equal('hold release');
+			connection.write('SUCCESS: hold release succeeded\r\n');
+			connection.destroy();
+			const err = await releaseError;
+			expect(err).to.be.instanceOf(Error);
+			expect(err?.message).to.equal(
+				'management connection closed before openvpn finished initialising',
+			);
 		});
 	});
 };

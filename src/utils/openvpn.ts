@@ -22,6 +22,8 @@ import split from 'split';
 import { EventEmitter } from 'eventemitter3';
 import fs from 'fs';
 import net from 'net';
+import { once } from 'node:events';
+import * as timers from 'node:timers';
 import {
 	VPN_API_PORT,
 	VPN_DOWNRATE,
@@ -31,13 +33,7 @@ import {
 } from './config.ts';
 import type { Netmask } from './netmask.ts';
 
-import { createRequire } from 'node:module';
 import { setTimeout } from 'node:timers/promises';
-const require = createRequire(import.meta.url);
-
-const Telnet =
-	// This weird import is because telnet-client uses `export =` but the typings use `export default`
-	require('telnet-client') as typeof import('telnet-client').default;
 
 export interface VpnClientUntrustedData {
 	username: string;
@@ -92,6 +88,11 @@ const TERM_TIMEOUT = 5 * SECONDS;
 const KILL_TIMEOUT = TERM_TIMEOUT * 2;
 const CONNECT_ATTEMPT_TIMEOUT = 1 * SECONDS;
 const CONNECT_RETRY_DELAY = 100;
+const MANAGEMENT_CONNECT_TIMEOUT = 5 * SECONDS;
+// openvpn only reads commands once it has written all queued notifications, so replies can take
+// seconds when it's busy
+const COMMAND_TIMEOUT = 30 * SECONDS;
+const INIT_TIMEOUT = 30 * SECONDS;
 
 const canConnect = (port: number, host: string, timeout: number) =>
 	new Promise<boolean>((resolve) => {
@@ -142,6 +143,7 @@ export declare interface VpnManagerEvents {
 		callback?: (code?: number, signal?: string) => void,
 	): this;
 	on(event: 'manager:connect', callback?: () => void): this;
+	on(event: 'manager:close', callback?: (err?: Error) => void): this;
 	on(event: 'manager:data', callback?: (data: string) => void): this;
 	on(
 		event: 'log',
@@ -175,7 +177,14 @@ export declare interface VpnManagerEvents {
 
 export class VpnManager extends EventEmitter implements VpnManagerEvents {
 	private process?: ChildProcess;
-	private readonly connector = new Telnet();
+	private socket?: net.Socket;
+	/** Commands awaiting their `SUCCESS:`/`ERROR:` reply, which openvpn sends in order */
+	private readonly pendingCommands: Array<{
+		command: string;
+		resolve: (reply: string) => void;
+		reject: (err: Error) => void;
+		timer: NodeJS.Timeout;
+	}> = [];
 	private buf = '';
 	private readonly pidFile: string;
 	private readonly mgtHost = '127.0.0.1';
@@ -200,14 +209,6 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 		this.subnet = subnet;
 		this.gateway = gateway;
 		this.pidFile = `/var/run/openvpn/server-${this.instanceId}.pid`;
-		// proxy `data` events from connector, splitting at newlines
-		this.connector.on('data', (data) => {
-			const lines = (this.buf + data.toString()).split(/\r?\n/);
-			this.buf = lines.pop()!;
-			for (const line of lines) {
-				this.emit('manager:data', line.trim());
-			}
-		});
 		if (debug) {
 			this.on('manager:data', console.debug);
 		}
@@ -440,19 +441,102 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 	}
 
 	public async connect() {
-		await this.connector.connect({
-			host: this.mgtHost,
-			port: this.mgtPort,
-			shellPrompt: '',
-			negotiationMandatory: true,
-			ors: '\r\n',
-			sendTimeout: 3000,
+		if (this.socket != null) {
+			throw new Error('already connected to the management interface');
+		}
+		const socket = net.connect(this.mgtPort, this.mgtHost);
+		try {
+			await once(socket, 'connect', {
+				signal: AbortSignal.timeout(MANAGEMENT_CONNECT_TIMEOUT),
+			});
+		} catch (err) {
+			socket.destroy();
+			if (err.name === 'AbortError') {
+				throw new TimeoutError(
+					`could not connect to the management interface within ${MANAGEMENT_CONNECT_TIMEOUT}ms`,
+					{ cause: err },
+				);
+			}
+			throw err;
+		}
+		this.socket = socket;
+		// Decode as a stream so that multi-byte characters split across chunks stay intact
+		socket.setEncoding('utf8');
+		socket.on('data', this.onManagementData);
+		let socketError: Error | undefined;
+		socket.on('error', (err) => {
+			socketError = err;
+		});
+		socket.on('close', () => {
+			this.socket = undefined;
+			this.buf = '';
+			for (const { command, reject, timer } of this.pendingCommands.splice(0)) {
+				timers.clearTimeout(timer);
+				reject(
+					new Error(
+						`management connection closed before the reply to '${command}'`,
+						{ cause: socketError },
+					),
+				);
+			}
+			this.emit('manager:close', socketError);
 		});
 		this.emit('manager:connect');
 	}
 
-	public async exec(command: string) {
-		await this.connector.send(command);
+	private onManagementData = (data: string) => {
+		const lines = (this.buf + data).split(/\r?\n/);
+		this.buf = lines.pop()!;
+		for (const rawLine of lines) {
+			const line = rawLine.trim();
+			// Replies are matched here rather than in `dataHandler`, which is swapped out while
+			// a `>CLIENT:` block is being collected
+			if (line.startsWith('SUCCESS:') || line.startsWith('ERROR:')) {
+				const pending = this.pendingCommands.shift();
+				if (pending != null) {
+					timers.clearTimeout(pending.timer);
+					if (line.startsWith('SUCCESS:')) {
+						pending.resolve(line);
+					} else {
+						pending.reject(new Error(`'${pending.command}' failed: ${line}`));
+					}
+				}
+			}
+			this.emit('manager:data', line);
+		}
+	};
+
+	/**
+	 * Sends a management command and resolves with its `SUCCESS:` reply, or rejects with its
+	 * `ERROR:` reply. Only for commands that reply with exactly one `SUCCESS:`/`ERROR:` line; any
+	 * other output (such as the history after `log on all`) is only emitted as `manager:data`.
+	 * A command that replies without one (`help`, `status`, `version`, `version <n>`, `exit`,
+	 * `quit`) would take the next command's reply, so don't send those through here
+	 */
+	public exec(command: string, timeout = COMMAND_TIMEOUT): Promise<string> {
+		// openvpn ignores empty lines and comments without replying
+		if (/[\r\n]|^\s*(?:[#;]|$)/.test(command)) {
+			return Promise.reject(
+				new Error(
+					'management commands must be a single line that is not empty or a comment',
+				),
+			);
+		}
+		const socket = this.socket;
+		if (socket?.writable !== true) {
+			return Promise.reject(
+				new Error('not connected to the management interface'),
+			);
+		}
+		const { promise, resolve, reject } = Promise.withResolvers<string>();
+		// A command that times out keeps its place in the queue so that its late reply isn't
+		// matched to the next command; settling the promise again is a no-op
+		const timer = timers.setTimeout(() => {
+			reject(new TimeoutError(`no reply to '${command}' within ${timeout}ms`));
+		}, timeout);
+		this.pendingCommands.push({ command, resolve, reject, timer });
+		socket.write(`${command}\n`);
+		return promise;
 	}
 
 	public async enableLogging() {
@@ -463,8 +547,48 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 		await this.exec(`bytecount ${interval}`);
 	}
 
+	/**
+	 * Releases the management hold and resolves once openvpn has initialised: it replies to
+	 * `hold release` before it loads plugins, opens the tun device and binds the VPN port, and
+	 * only reports the CONNECTED state once that's done
+	 */
 	public async releaseHold() {
-		await this.exec('hold release');
+		const {
+			promise: initialised,
+			resolve,
+			reject,
+		}: PromiseWithResolvers<void> = Promise.withResolvers();
+		// Avoid an unhandled rejection if it fails while a command is still awaited below
+		initialised.catch(() => undefined);
+		const onData = (line: string) => {
+			// >STATE:{timestamp},{state},{detail},...
+			if (line.startsWith('>STATE:') && line.split(',', 2)[1] === 'CONNECTED') {
+				resolve();
+			}
+		};
+		const onClose = () => {
+			reject(
+				new Error(
+					'management connection closed before openvpn finished initialising',
+				),
+			);
+		};
+		const timer = timers.setTimeout(() => {
+			reject(
+				new TimeoutError(`openvpn did not initialise within ${INIT_TIMEOUT}ms`),
+			);
+		}, INIT_TIMEOUT);
+		this.on('manager:data', onData);
+		this.on('manager:close', onClose);
+		try {
+			await this.exec('state on');
+			await this.exec('hold release');
+			await initialised;
+		} finally {
+			timers.clearTimeout(timer);
+			this.off('manager:data', onData);
+			this.off('manager:close', onClose);
+		}
 	}
 
 	public async killClient(cn: string) {

@@ -229,6 +229,12 @@ const worker = async (instanceId: number, serviceId: number) => {
 
 	vpn.on('process:error', fatalErrorHandler);
 
+	vpn.on('manager:close', (err) => {
+		logger.warning(
+			`management connection closed${err != null ? ` (${err.message})` : ''}`,
+		);
+	});
+
 	vpn.on('client:established', (clientId, data) => {
 		logger.info(
 			`connection established with client_id=${clientId} uuid=${data.common_name}`,
@@ -277,7 +283,7 @@ const worker = async (instanceId: number, serviceId: number) => {
 		await vpn.connect();
 		await vpn.enableBytecountReporting(VPN_BYTECOUNT_INTERVAL);
 		await vpn.releaseHold();
-		logger.info(`management hold released`);
+		logger.info(`management hold released, openvpn initialised`);
 		// register as haproxy backend
 		await new HAProxy('/var/run/haproxy.sock').register(
 			`vpn-workers/vpn${instanceId}`,
