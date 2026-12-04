@@ -14,7 +14,7 @@ export const Metrics = {
 	TunnelErrors: 'vpn_proxy_tunnel_errors',
 } as const;
 
-export const describeWorkerMetrics = () => {
+export const describeMetrics = () => {
 	metrics.describe.gauge(Metrics.OnlineDevices, 'vpn current online devices');
 	metrics.gauge(Metrics.OnlineDevices, 0);
 	metrics.describe.counter(
@@ -52,8 +52,7 @@ export const describeWorkerMetrics = () => {
 		'number of tunnels failed due to transmission error',
 	);
 	metrics.counter(Metrics.TunnelErrors, 0);
-};
-export const describePrimaryMetrics = () => {
+
 	const kb = 2 ** 10; // 1024
 	const mb = 2 ** 10 * kb;
 	const bitrateBuckets = [
@@ -121,4 +120,44 @@ export const describePrimaryMetrics = () => {
 			buckets: durationBuckets,
 		},
 	);
+};
+
+interface SessionBitrates {
+	rxBitrateSum: number;
+	txBitrateSum: number;
+	count: number;
+}
+// Bitrate samples per device since the last scrape
+const sessionBitrates = new Map<string, SessionBitrates>();
+
+export const recordSessionBitrate = (
+	uuid: string,
+	rxBitrate: number,
+	txBitrate: number,
+) => {
+	let bitrates = sessionBitrates.get(uuid);
+	if (bitrates == null) {
+		bitrates = { rxBitrateSum: 0, txBitrateSum: 0, count: 0 };
+		sessionBitrates.set(uuid, bitrates);
+	}
+	bitrates.rxBitrateSum += rxBitrate;
+	bitrates.txBitrateSum += txBitrate;
+	bitrates.count++;
+};
+
+// Folds each device's average bitrate since the last scrape into the histograms
+export const observeSessionBitrates = () => {
+	for (const bitrates of sessionBitrates.values()) {
+		metrics.histogram(
+			Metrics.SessionRxBitrate,
+			bitrates.rxBitrateSum / bitrates.count,
+		);
+		metrics.histogram(
+			Metrics.SessionTxBitrate,
+			bitrates.txBitrateSum / bitrates.count,
+		);
+	}
+	// The samples have been folded into the histograms, so drop them even if the scrape fails,
+	// otherwise a failing or absent scraper causes unbounded growth
+	sessionBitrates.clear();
 };

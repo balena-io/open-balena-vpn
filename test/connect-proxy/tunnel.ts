@@ -139,7 +139,7 @@ export default () => {
 			socket.on('data', onData);
 		});
 		const forwardProxyPort = await listen(fakeVpn);
-		tunnel = new Tunnel(0, serviceId, { forwardProxyPort });
+		tunnel = new Tunnel(serviceId, { forwardProxyPort });
 		proxyServer = tunnel.listen(0, '127.0.0.1');
 		proxyServer.on('connection', (socket: net.Socket) => sockets.add(socket));
 		await once(proxyServer, 'listening');
@@ -265,7 +265,7 @@ export default () => {
 		let otherServer: net.Server;
 		let otherPort: number;
 		before(async () => {
-			const otherTunnel = new Tunnel(1, otherServiceId, {
+			const otherTunnel = new Tunnel(otherServiceId, {
 				forwardProxyPort: proxyPort,
 			});
 			otherServer = otherTunnel.listen(0, '127.0.0.1');

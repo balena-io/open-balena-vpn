@@ -21,6 +21,8 @@ import Bluebird from 'bluebird';
 import * as chai from 'chai';
 import chaiAsPromised from 'chai-as-promised';
 import http from 'http';
+import { once } from 'node:events';
+import { setTimeout } from 'node:timers/promises';
 import type { CompletedRequest } from 'mockttp';
 import vpnClient from 'openvpn-client';
 import { ProxyAgent } from 'undici';
@@ -36,7 +38,7 @@ import { VpnManager } from '../src/utils/openvpn.ts';
 import { Netmask } from '../src/utils/netmask.ts';
 
 import proxyWorker from '../src/proxy-worker.ts';
-import vpnWorker from '../src/vpn-worker.ts';
+import { VpnWorker } from '../src/vpn-worker.ts';
 import {
 	VPN_API_PORT,
 	VPN_BASE_IP,
@@ -53,7 +55,7 @@ const vpnPort = optionalVar('VPN_PORT', '443');
 const caCertPath = optionalVar('CA_CERT_PATH', '/etc/openvpn/ca.crt');
 
 let instance: typeof service;
-let manager: VpnManager;
+let vpnWorker: VpnWorker;
 
 const vpnDefaultOpts = [
 	'--client',
@@ -101,11 +103,12 @@ before(async () => {
 
 after(async () => {
 	await stopMockApi();
-	manager?.stop();
+	vpnWorker?.stop();
 });
 
 describe('vpn worker', function () {
-	this.timeout(15 * 1000);
+	// Starting takes several seconds, as each management command waits for telnet-client's send timeout
+	this.timeout(30 * 1000);
 
 	before(async () => {
 		await mockApi
@@ -119,13 +122,23 @@ describe('vpn worker', function () {
 
 	it('should resolve true when ready', async () => {
 		instance = await service.register();
-		manager = await vpnWorker(1, instance.getId());
+		vpnWorker = new VpnWorker(1, instance.getId());
+		await vpnWorker.start();
+	});
+
+	it('should restart openvpn when it exits', async () => {
+		const pid = vpnWorker.pid();
+		expect(pid).to.be.a('number');
+		const started = once(vpnWorker, 'started');
+		process.kill(pid!, 'SIGKILL');
+		await started;
+		expect(vpnWorker.pid()).to.be.a('number').that.does.not.equal(pid);
 	});
 });
 
 describe('tunnel worker', () =>
 	it('should startup successfully', () => {
-		proxyWorker(1, instance.getId());
+		proxyWorker(instance.getId());
 	}));
 
 describe('api server', () =>
@@ -598,5 +611,23 @@ describe('orphaned openvpn', function () {
 		} finally {
 			other.kill('SIGKILL');
 		}
+	});
+});
+
+// Last, as the worker doesn't run openvpn any more after this
+describe('vpn worker drain', function () {
+	this.timeout(30 * 1000);
+
+	it('should not restart openvpn once drained', async () => {
+		await vpnWorker.drain();
+		const pid = vpnWorker.pid();
+		expect(pid).to.be.a('number');
+		process.kill(pid!, 'SIGKILL');
+		while (vpnWorker.pid() != null) {
+			await setTimeout(100);
+		}
+		// Long enough for a restart to have spawned openvpn again
+		await setTimeout(3000);
+		expect(vpnWorker.pid()).to.equal(undefined);
 	});
 });
