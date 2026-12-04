@@ -1,4 +1,34 @@
 - commits:
+    - subject: Wait for an orphaned openvpn to exit before starting a new one
+      hash: 1ff33756c24ab31a111bb554e2a6b91dbd127686
+      body: |
+        `killOrphan` took `process.kill()` returning true, which means the
+        process exists, as the signal having failed, so its check was inverted:
+        - If the openvpn in the pid file was still running, it was sent SIGTERM
+          and the new openvpn was started straight away, before the old one had
+          released its ports.
+        - If that openvpn had gone without removing its pid file, which only
+          happens when it's killed (e.g. by the OOM killer) or crashes, starting
+          waited 10 s and then threw a `TimeoutError`. Every restart failed the
+          same way, so that instance never came back.
+
+        It now waits for a running openvpn to exit, and returns straight away
+        if there's none. As it can now go on to SIGKILL a process that ignores
+        SIGTERM, it only signals one whose command line has this instance's
+        pid file, since the pid in a stale file may have been reused. It also
+        ignores a pid file without a positive pid, as `process.kill(0)` would
+        signal our own process group.
+
+        https://balena.fibery.io/Work/Project/3083
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+  version: 12.5.3
+  title: ""
+  date: 2026-12-04T01:28:29.919Z
+- commits:
     - subject: Stop waiting for openvpn to start from looping without end
       hash: 87423d522832936071dcfd20e10b39d15adb15bd
       body: |
