@@ -1,4 +1,17 @@
 - commits:
+    - subject: Lock file maintenance
+      hash: 451b56a62e7e6157fe3204e94839affda67ee2e3
+      body: |
+        Update 
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.5.4
+  title: ""
+  date: 2026-12-07T23:21:17.754Z
+- commits:
     - subject: Wait for an orphaned openvpn to exit before starting a new one
       hash: 1ff33756c24ab31a111bb554e2a6b91dbd127686
       body: |
