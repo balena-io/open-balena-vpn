@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update golang Docker tag to v1.27.5
+      hash: a82716db63e79c156c5e71d772e6dc08809e50a2
+      body: |
+        Update golang from 1.27.4 to 1.27.5
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.5.10
+  title: ""
+  date: 2026-12-08T19:18:48.523Z
+- commits:
     - subject: Prefer AES-256-GCM for OpenVPN data channel
       hash: afd0fc33268e6870f008c77b8d9d491e9574d135
       body: |-
