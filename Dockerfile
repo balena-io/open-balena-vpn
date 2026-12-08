@@ -89,7 +89,7 @@ RUN cargo fmt --check \
 # Eget Builder
 ########################################################
 
-FROM golang:1.27.4@sha256:5e8afd493a7124a8586e134d9b532731161d4b9becf9dee5a5956b107426f93d AS eget-builder
+FROM golang:1.27.4@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS eget-builder
 
 WORKDIR /src
 
