@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update opentelemetry-js monorepo to v0.223.2
+      hash: 9b58e4f131069b915790d1e02f903c871ad8642a
+      body: |
+        Update @opentelemetry/instrumentation-http from 0.223.0 to 0.223.2
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.5.8
+  title: ""
+  date: 2026-12-08T03:15:32.334Z
+- commits:
     - subject: Update balena/open-balena-base Docker tag to v22.2.4
       hash: 55ce8ba595ede4d10bfa0576a0a624de59b823c3
       body: |
