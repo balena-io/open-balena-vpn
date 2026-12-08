@@ -69,7 +69,7 @@ RUN git clone https://github.com/balena-io-modules/auth-script-openvpn.git . \
 # Rust Builder
 ########################################################
 
-FROM rust:1-trixie@sha256:8a4e90c7946b74626488b1446f712c0fe0ed1a596cbd3d871684bc9c5433ae07 AS rust-builder
+FROM rust:1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS rust-builder
 
 # The rust image uses rustup's minimal profile which does not include rustfmt
 RUN rustup component add rustfmt
