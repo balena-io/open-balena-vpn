@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update golang:1.27.4 Docker digest to 6c84d96
+      hash: 7dafc9f3d6f77610d4c33918e3aaa15055524d13
+      body: |
+        Update golang
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.5.5
+  title: ""
+  date: 2026-12-08T00:16:58.519Z
+- commits:
     - subject: Lock file maintenance
       hash: 451b56a62e7e6157fe3204e94839affda67ee2e3
       body: |
