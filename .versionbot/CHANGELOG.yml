@@ -1,4 +1,26 @@
 - commits:
+    - subject: Prefer AES-256-GCM for OpenVPN data channel
+      hash: afd0fc33268e6870f008c77b8d9d491e9574d135
+      body: |-
+        Reorder the default data-ciphers list so AES-256-GCM is first.
+        OpenVPN picks the first mutually supported cipher from the server's
+        ordered list, so the previous default of AES-128-GCM:... caused all
+        clients to negotiate AES-128.
+
+        New order: AES-256-GCM:AES-192-GCM:AES-128-GCM:AES-256-CBC:AES-192-CBC:AES-128-CBC
+
+        The VPN_DATA_CIPHERS env var still overrides this default.
+
+        https://balena.fibery.io/Work/Project/Review-and-enable-post-quantum-handshakes-3235
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Harald Fischer
+      nested: []
+  version: 12.5.9
+  title: ""
+  date: 2026-12-08T07:59:06.062Z
+- commits:
     - subject: Update opentelemetry-js monorepo to v0.223.2
       hash: 9b58e4f131069b915790d1e02f903c871ad8642a
       body: |
