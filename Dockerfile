@@ -1,4 +1,4 @@
-FROM balena/open-balena-base:22.1.4-s6-overlay@sha256:71900849e265a4b8a955e64722cecac4de0756cae4ee6a1be973859cb3b98199 AS base
+FROM balena/open-balena-base:22.2.4-s6-overlay@sha256:800dde7707bbc118917c87f29d8cc372cd21741ec6976895b7c8bfc9a3ed6215 AS base
 
 FROM base AS builder
 COPY package.json package-lock.json /usr/src/app/
