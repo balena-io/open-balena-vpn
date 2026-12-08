@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update golang:1.27.5 Docker digest to ccd523e
+      hash: b62041ff5645118c9cd890c5e0db715861b9f426
+      body: |
+        Update golang
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.5.11
+  title: ""
+  date: 2026-12-08T20:14:26.898Z
+- commits:
     - subject: Update golang Docker tag to v1.27.5
       hash: a82716db63e79c156c5e71d772e6dc08809e50a2
       body: |
