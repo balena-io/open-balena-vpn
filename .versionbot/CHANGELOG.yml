@@ -1,4 +1,22 @@
 - commits:
+    - subject: Move s6 user bundle to user-bundles.d and bump open-balena-base to
+        v23.0.0
+      hash: f468c156bbef197717a6fa47880b6d3d7969339d
+      body: |
+        s6-overlay 3.2.3.2 deprecated user bundles in s6-rc.d, and
+        open-balena-base v23 refuses to boot if s6-rc.d/user still exists. The
+        two have to land together.
+      footer:
+        Change-type: patch
+        change-type: patch
+        Signed-off-by: Kyle Harding <kyle@balena.io>
+        signed-off-by: Kyle Harding <kyle@balena.io>
+      author: Kyle Harding
+      nested: []
+  version: 12.5.12
+  title: ""
+  date: 2026-12-08T21:39:23.524Z
+- commits:
     - subject: Update golang:1.27.5 Docker digest to ccd523e
       hash: b62041ff5645118c9cd890c5e0db715861b9f426
       body: |
