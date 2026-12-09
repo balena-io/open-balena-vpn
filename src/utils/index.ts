@@ -19,7 +19,7 @@ import winston from 'winston';
 
 import PinejsClientFetch from 'pinejs-client-fetch';
 export { RequestError } from 'pinejs-client-fetch';
-import { BALENA_API_INTERNAL_HOST } from './config.ts';
+import { BALENA_API_INTERNAL_HOST, VPN_VERBOSE_LOGS } from './config.ts';
 import type { PineClient as BalenaPineClient } from 'balena-sdk';
 
 import packageJSON from '../../package.json' with { type: 'json' };
@@ -29,6 +29,14 @@ export const VERSION = packageJSON.version;
 export const balenaApi = new PinejsClientFetch({
 	apiPrefix: `${BALENA_API_INTERNAL_HOST}/v7/`,
 }) satisfies BalenaPineClient as BalenaPineClient;
+
+let verbose = VPN_VERBOSE_LOGS;
+export const isVerbose = () => verbose;
+// Toggled by SIGUSR2
+export const toggleVerbose = () => {
+	verbose = !verbose;
+	return verbose;
+};
 
 export const getPassthrough = (auth: string | undefined) => {
 	const headers: Record<string, string> = {};
@@ -63,10 +71,10 @@ export const getLogger = (
 		),
 		level: 'debug',
 	});
+	// Uncaught exceptions are logged by the process's own handler, as an `exceptionHandlers` entry
+	// would add a process listener, and log every exception, for each logger
 	return winston.createLogger({
 		transports: [transport],
-		exceptionHandlers: [transport],
-		exitOnError: false,
 		levels: winston.config.syslog.levels,
 	});
 };

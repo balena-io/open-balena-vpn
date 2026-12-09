@@ -72,8 +72,6 @@ export const LEARN_ADDRESS_LOG_DIR = optionalVar(
 	'/var/log/openvpn',
 );
 
-export const METRICS_TIMEOUT = intVar('METRICS_TIMEOUT', 20 * SECONDS);
-
 // milliseconds
 export const DEFAULT_SIGTERM_TIMEOUT =
 	intVar('DEFAULT_SIGTERM_TIMEOUT', 120) * SECONDS;

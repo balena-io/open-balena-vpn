@@ -17,12 +17,5 @@
 
 import './init-instrumentation.ts';
 
-import cluster from 'cluster';
-
-if (cluster.isPrimary) {
-	await import('./init-primary.ts');
-}
-
-if (cluster.isWorker) {
-	await import('./init-worker.ts');
-}
+// Imported dynamically so that nothing it loads can be evaluated before the instrumentation is set up
+await import('./main.ts');

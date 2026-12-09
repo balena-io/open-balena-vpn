@@ -59,22 +59,19 @@ const deviceIsLocal = async (uuid: string) => {
 
 export class Tunnel extends nodeTunnel.Tunnel {
 	private readonly logger: winston.Logger;
-	private readonly instanceId: number;
 	private readonly serviceId: number;
 	private readonly forwardProxyPort: number;
 	// Aborted when the client goes away while its tunnel is still being set up
 	private readonly setupSignals = new WeakMap<net.Socket, AbortSignal>();
 
 	constructor(
-		instanceId: number,
 		serviceId: number,
 		{ forwardProxyPort = VPN_FORWARD_PROXY_PORT } = {},
 	) {
 		super();
-		this.instanceId = instanceId;
 		this.serviceId = serviceId;
 		this.forwardProxyPort = forwardProxyPort;
-		this.logger = getLogger('proxy', this.serviceId, this.instanceId);
+		this.logger = getLogger('proxy', this.serviceId);
 
 		this.on('error', (err) => {
 			// errors thrown in `this.connect` will appear here
@@ -89,7 +86,7 @@ export class Tunnel extends nodeTunnel.Tunnel {
 			const [req, cltSocket] = args;
 			// The http server removes its own 'error' listener when it hands over a CONNECT socket and
 			// node-tunnel only adds one once the tunnel is established, so without this a client resetting
-			// the connection during setup is an uncaughtException, which makes the vpn worker drain and exit
+			// the connection during setup is an uncaughtException
 			cltSocket.on('error', (err) => {
 				this.logger.debug(`client socket error: ${err.message}`);
 			});
@@ -478,11 +475,7 @@ export class Tunnel extends nodeTunnel.Tunnel {
 	};
 }
 
-const worker = (instanceId: number, serviceId: number) => {
-	getLogger('proxy', serviceId, instanceId).info(
-		`process started with pid=${process.pid}`,
-	);
-
-	new Tunnel(instanceId, serviceId).start(VPN_CONNECT_PROXY_PORT);
+const worker = (serviceId: number) => {
+	new Tunnel(serviceId).start(VPN_CONNECT_PROXY_PORT);
 };
 export default worker;
