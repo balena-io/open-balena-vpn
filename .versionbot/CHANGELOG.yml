@@ -1,4 +1,52 @@
 - commits:
+    - subject: Run every openvpn instance from a single Node process
+      hash: ec90600286af303bbc0aca47745839e36b7d3372
+      body: |
+        Each openvpn instance had its own `cluster` worker, which ran its
+        management client and a CONNECT proxy, while the primary ran the API
+        the plugins call, the device state reporting and the metrics. Every
+        worker loaded the whole module graph for little work, and the metrics
+        had to be gathered from the workers over IPC.
+
+        One process now does all of it: it registers the service, serves the
+        API, runs each openvpn instance through a `VpnWorker`, runs a single
+        CONNECT proxy and serves `/cluster_metrics` from its own registry. The
+        openvpn plugins and the API they call are unchanged.
+
+        - When an openvpn exits or fails to start, only that instance is
+          restarted, a second later, rather than its worker process.
+        - SIGTERM drains every instance in parallel as before, and the process
+          exits once they're done. SIGINT now does the same. A failure to put
+          an instance's haproxy server into drain mode is logged rather than
+          leaving the shutdown to wait until s6 kills the process, and an
+          instance that is still starting stays out of haproxy.
+        - An uncaught exception is logged and the process carries on, as the
+          primary did, where a worker used to drain its clients and exit. It's
+          logged once by the process rather than by every logger, which in one
+          process would also exceed the default listener limit.
+        - Errors while setting up now reach the `Error starting` handler rather
+          than becoming unhandled rejections in the unawaited `service.wrap`
+          callback, which is removed.
+        - `/cluster_metrics` no longer lists `vpn_online_devices`,
+          `vpn_devices_total` and `vpn_auth_failures_total` twice, once from
+          the primary and once summed over the workers, where they were always
+          0, and the byte counters no longer drop when an instance restarts.
+          `METRICS_TIMEOUT` is no longer used.
+        - SIGUSR2 toggles verbose logging, including the raw management output,
+          for the whole process. Restarted workers used to go back to the
+          default.
+        - The proxy logs as `proxy-<service id>`, without an instance id.
+
+        https://balena.fibery.io/Work/Project/3083
+      footer:
+        Change-type: minor
+        change-type: minor
+      author: Pagan Gazzard
+      nested: []
+  version: 12.6.0
+  title: ""
+  date: 2026-12-09T23:21:53.136Z
+- commits:
     - subject: Keep device data that arrives with a forwarded tunnel's response
       hash: 26b5a2be6b45c90692286b65993f20b1a39a1e14
       body: |
