@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update golang:1.27.5 Docker digest to 6db9523
+      hash: 3c00ac772bb51aa9971c343ed9a4ea12ed0be764
+      body: |
+        Update golang
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.5.13
+  title: ""
+  date: 2026-12-09T02:16:06.603Z
+- commits:
     - subject: Move s6 user bundle to user-bundles.d and bump open-balena-base to
         v23.0.0
       hash: f468c156bbef197717a6fa47880b6d3d7969339d
