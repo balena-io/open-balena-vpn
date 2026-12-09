@@ -1,4 +1,32 @@
 - commits:
+    - subject: Keep device data that arrives with a forwarded tunnel's response
+      hash: 26b5a2be6b45c90692286b65993f20b1a39a1e14
+      body: |
+        When a tunnel was forwarded to another vpn instance, anything that
+        arrived in the same chunk as the end of that instance's response to
+        `CONNECT` was thrown away, e.g. the device's SSH banner, after which the
+        client's handshake stalled. It's now put back for node-tunnel to pass
+        on. The response is kept as bytes rather than decoded as UTF-8, so the
+        device's data is passed on unchanged. A response that hasn't ended
+        after 16 KiB now fails the tunnel straight away, rather than being
+        buffered until `VPN_FORWARD_PROXY_TIMEOUT`.
+
+        Turning the forwarding timeout off once the tunnel was accepted left
+        its listener on the socket. With `VPN_PROXY_IDLE_TIMEOUT` set, it then
+        destroyed idle forwarded tunnels with a misleading "timed out waiting"
+        error that was reported as unexpected, and it kept the response buffer
+        for the tunnel's lifetime. The listener is now removed as well.
+
+        https://balena.fibery.io/Work/Project/3083
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+  version: 12.5.15
+  title: ""
+  date: 2026-12-09T17:36:33.389Z
+- commits:
     - subject: Update balena/open-balena-base Docker tag to v23.0.1
       hash: 78791bdce20c52082921ae4e6c3fd08e294e726b
       body: |
