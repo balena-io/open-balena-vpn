@@ -1,4 +1,47 @@
 - commits:
+    - subject: Replace `telnet-client` with a plain socket for openvpn management
+      hash: 9b5575fed298597ea97e1fc840f85b4717e36cee
+      body: |
+        telnet-client's `send()` waits the full `sendTimeout` (3 s) for every
+        command and keeps its own `'data'` listener, which copies all
+        management output, until then. While draining, a `kill` is sent for
+        each client at a short spacing, so hundreds of these listeners can be
+        alive per instance at once. Startup also waited 3 s for each of
+        `bytecount` and `hold release`, and `ERROR:` replies were never
+        reported.
+
+        `VpnManager` now talks to the management interface over a plain
+        socket. It splits lines as before and matches each `SUCCESS:`/`ERROR:`
+        reply to the oldest pending command (openvpn replies in order),
+        resolving or rejecting it. Pending commands are rejected if the
+        connection closes or no reply arrives within 30 s; a command that
+        times out keeps its place in the queue so that its late reply isn't
+        taken by the next one. Commands that openvpn wouldn't reply to (with
+        line breaks, empty or comments) are refused, and a closed management
+        connection is now logged.
+
+        openvpn replies to `hold release` before it loads plugins, opens the
+        tun device and binds the VPN port, a gap the 3 s wait used to hide.
+        `releaseHold` now also turns on state notifications and waits for the
+        CONNECTED state, which openvpn reports once that's done, so the worker
+        still only registers with haproxy once openvpn accepts connections.
+
+        In a simulated drain (a `kill` every 12 ms against a fake management
+        interface streaming bytecount reports), the worker's CPU fell from
+        5.0-6.2% to 3.1-3.5% of a core, peak heap from 47 to 11 MiB and RSS
+        from 144 to 82 MiB.
+
+        Behaviour change: `kill` for a client that has already gone now
+        rejects, so the drain logs a warning for it.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+  version: 12.6.1
+  title: ""
+  date: 2026-12-10T23:26:22.871Z
+- commits:
     - subject: Run every openvpn instance from a single Node process
       hash: ec90600286af303bbc0aca47745839e36b7d3372
       body: |
