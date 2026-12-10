@@ -15,47 +15,67 @@
 	along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import net from 'net';
+import net from 'node:net';
+
+// How long to wait for haproxy to answer and close the connection
+const RESPONSE_TIMEOUT = 10000;
 
 export class HAProxy {
-	private sockPath: string;
+	private readonly connectOpts: net.NetConnectOpts;
 
-	constructor(sockPath: string) {
-		this.sockPath = sockPath;
+	/** @param target the path of haproxy's stats socket, or options to connect to it */
+	constructor(target: string | net.NetConnectOpts) {
+		this.connectOpts = typeof target === 'string' ? { path: target } : target;
 	}
 
-	protected async connect(): Promise<net.Socket> {
+	/**
+	 * Sends the commands as a single line and resolves with haproxy's response once it has closed the
+	 * connection, which it does in non-interactive mode after running the line's last command.
+	 *
+	 * haproxy runs the commands one at a time and writes each one's response before running the next,
+	 * so the connection has to stay open until it's done: if it's closed early, writing a response
+	 * can fail, and then the remaining commands are silently dropped.
+	 */
+	protected async send(commands: string[]): Promise<string> {
+		const line = commands.join(';');
 		return await new Promise((resolve, reject) => {
-			const socket = net.createConnection(this.sockPath);
-			socket.on('connect', () => {
-				resolve(socket);
+			let response = '';
+			const socket = net.createConnection(this.connectOpts);
+			socket.setEncoding('utf8');
+			socket.setTimeout(RESPONSE_TIMEOUT, () => {
+				socket.destroy(
+					new Error(
+						`timed out after ${RESPONSE_TIMEOUT}ms waiting for haproxy to run: ${line}`,
+					),
+				);
+			});
+			socket.on('data', (data: string) => {
+				response += data;
 			});
 			socket.on('error', reject);
+			socket.on('close', () => {
+				resolve(response);
+			});
+			socket.write(`${line}\n`);
 		});
 	}
 
-	public async register(
-		name: string,
-		port: number,
-		host = '127.0.0.1',
-	): Promise<boolean> {
+	public async register(name: string, port: number, host = '127.0.0.1') {
 		const preamble = `set server ${name}`;
-		const socket = await this.connect();
-		socket.write(
-			`${preamble} addr ${host} port ${port};${preamble} state ready;`,
-			() => {
-				socket.destroy();
-			},
-		);
-		return true;
+		await this.send([
+			`${preamble} addr ${host} port ${port}`,
+			`${preamble} state ready`,
+		]);
 	}
 
-	public async drain(name: string): Promise<boolean> {
-		const preamble = `set server ${name}`;
-		const socket = await this.connect();
-		socket.write(`${preamble} state drain;`, () => {
-			socket.destroy();
-		});
-		return true;
+	public async drain(name: string) {
+		const response = await this.send([`set server ${name} state drain`]);
+		// `set server <name> state` prints nothing when it succeeds, so the response is just the empty
+		// line that ends each command's output. Without that line haproxy didn't run the command.
+		if (response !== '\n') {
+			throw new Error(
+				`haproxy failed to set ${name} into drain mode: ${JSON.stringify(response.trim() || response)}`,
+			);
+		}
 	}
 }

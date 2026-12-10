@@ -79,7 +79,7 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 	private vpn: VpnManager | undefined;
 	private stopping = false;
 	private draining: Promise<void> | undefined;
-	private registering: Promise<boolean> | undefined;
+	private registering: Promise<void> | undefined;
 
 	constructor(instanceId: number, serviceId: number) {
 		super();
