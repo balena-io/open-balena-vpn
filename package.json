@@ -36,7 +36,6 @@
     "p-timeout": "^8.0.0",
     "pinejs-client-fetch": "^2.1.12",
     "split": "^1.0.1",
-    "telnet-client": "^1.4.11",
     "typed-error": "^3.2.2",
     "winston": "^3.19.0"
   },
