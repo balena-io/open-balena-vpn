@@ -53,6 +53,8 @@ const flatstr = (s: string): string => Buffer.from(s).toString();
 
 // How long to wait before starting openvpn again after it exited or failed to start
 const RESTART_DELAY = 1000;
+// How many times to try registering with haproxy, RESTART_DELAY apart, before restarting openvpn
+const HAPROXY_REGISTER_ATTEMPTS = 5;
 
 interface ClientEntry {
 	uuid: string;
@@ -79,7 +81,7 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 	private vpn: VpnManager | undefined;
 	private stopping = false;
 	private draining: Promise<void> | undefined;
-	private registering: Promise<void> | undefined;
+	private registering: Promise<boolean> | undefined;
 
 	constructor(instanceId: number, serviceId: number) {
 		super();
@@ -145,6 +147,8 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 				VPN_GATEWAY,
 			);
 			this.vpn = vpn;
+			// Aborted once openvpn has exited, to stop registering a dead openvpn with haproxy
+			const exitController = new AbortController();
 			const exited = new Promise<string>((resolve) => {
 				vpn.on('process:exit', (code, signal) => {
 					let msg = `openvpn process (pid=${vpn.pid()})`;
@@ -155,9 +159,11 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 					} else {
 						msg = `${msg} exited`;
 					}
+					exitController.abort();
 					resolve(msg);
 				});
 				vpn.on('process:error', (err) => {
+					exitController.abort();
 					resolve(`openvpn process error: ${err.message}`);
 				});
 			});
@@ -169,7 +175,7 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 					this.logger.crit(msg);
 				}
 			};
-			const starting = this.startVpn(vpn);
+			const starting = this.startVpn(vpn, exitController.signal);
 			try {
 				const exitedWhileStarting = await Promise.race([
 					starting.then(() => undefined),
@@ -205,9 +211,9 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 
 	/**
 	 * Resolves with whether openvpn was started and registered with haproxy, which it isn't if the
-	 * worker was drained or stopped meanwhile
+	 * worker was drained or stopped meanwhile, or openvpn exited (`exitSignal`) while registering
 	 */
-	private async startVpn(vpn: VpnManager) {
+	private async startVpn(vpn: VpnManager, exitSignal: AbortSignal) {
 		this.logger.notice('starting...');
 		await vpn.start();
 		this.logger.info(`openvpn process (pid=${vpn.pid()}) started`);
@@ -226,16 +232,53 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 			return false;
 		}
 		// register as haproxy backend
-		this.registering = new HAProxy('/var/run/haproxy.sock').register(
-			this.haproxyServer,
-			this.vpnPort,
-		);
-		await this.registering;
+		this.registering = this.registerWithHAProxy(exitSignal);
+		if (!(await this.registering)) {
+			return false;
+		}
 		this.logger.info(
 			`registered as haproxy backend server ${this.haproxyServer}`,
 		);
 		this.logger.notice(`waiting for clients...`);
 		return true;
+	}
+
+	/**
+	 * Registers openvpn as this instance's haproxy server, retrying a few times before rejecting, which
+	 * restarts openvpn. Resolves with false if the worker was drained or stopped meanwhile, or openvpn
+	 * exited (`exitSignal`), which also stops waiting for haproxy.
+	 */
+	private async registerWithHAProxy(exitSignal: AbortSignal) {
+		const haproxy = new HAProxy('/var/run/haproxy.sock');
+		for (let attempt = 1; ; attempt++) {
+			try {
+				await haproxy.register(this.haproxyServer, this.vpnPort, {
+					signal: exitSignal,
+				});
+				return true;
+			} catch (err) {
+				if (this.stopping || exitSignal.aborted) {
+					// Rejecting would make run() stop openvpn, which a drain still needs to disconnect its
+					// clients, and run() already handles openvpn having exited
+					return false;
+				}
+				if (attempt >= HAPROXY_REGISTER_ATTEMPTS) {
+					throw err;
+				}
+				this.logger.warning(
+					`failed to register as haproxy backend server ${this.haproxyServer} (attempt ${attempt} of ${HAPROXY_REGISTER_ATTEMPTS}), retrying in ${RESTART_DELAY}ms: ${err.message}`,
+				);
+			}
+			try {
+				await setTimeout(RESTART_DELAY, undefined, { signal: exitSignal });
+			} catch {
+				// openvpn exited
+				return false;
+			}
+			if (this.stopping) {
+				return false;
+			}
+		}
 	}
 
 	private addClientListeners(vpn: VpnManager) {

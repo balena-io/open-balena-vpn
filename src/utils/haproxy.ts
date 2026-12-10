@@ -16,9 +16,21 @@
 */
 
 import net from 'node:net';
+import { setTimeout } from 'node:timers/promises';
 
 // How long to wait for haproxy to answer and close the connection
 const RESPONSE_TIMEOUT = 10000;
+// haproxy 3.0 applies `set server <name> addr` asynchronously (server_atomic_sync), so a server's
+// address can still be the old one for a moment after the command has run. Check its state this
+// many times, this far apart, before giving up.
+const STATE_CHECKS = 10;
+const STATE_CHECK_INTERVAL = 50;
+
+// srv_admin_state flags that keep a server from getting traffic: any maintenance (SRV_ADMF_MAINT,
+// 0x23) or drain (SRV_ADMF_DRAIN, 0x18) flag. See haproxy's include/haproxy/server-t.h.
+// SRV_ADMF_CMAINT (0x04) isn't one of them: it stays set on servers that are `disabled` in the
+// config even once they're ready.
+const NOT_READY_ADMIN_FLAGS = 0x3b;
 
 export class HAProxy {
 	private readonly connectOpts: net.NetConnectOpts;
@@ -36,11 +48,14 @@ export class HAProxy {
 	 * so the connection has to stay open until it's done: if it's closed early, writing a response
 	 * can fail, and then the remaining commands are silently dropped.
 	 */
-	protected async send(commands: string[]): Promise<string> {
+	protected async send(
+		commands: string[],
+		signal?: AbortSignal,
+	): Promise<string> {
 		const line = commands.join(';');
 		return await new Promise((resolve, reject) => {
 			let response = '';
-			const socket = net.createConnection(this.connectOpts);
+			const socket = net.createConnection({ ...this.connectOpts, signal });
 			socket.setEncoding('utf8');
 			socket.setTimeout(RESPONSE_TIMEOUT, () => {
 				socket.destroy(
@@ -60,12 +75,76 @@ export class HAProxy {
 		});
 	}
 
-	public async register(name: string, port: number, host = '127.0.0.1') {
+	/**
+	 * Resolves with the fields of `show servers state` for the server named `<backend>/<server>`, or
+	 * undefined if haproxy doesn't list it. Rejects if haproxy doesn't list the backend's servers at
+	 * all, which it signals with an error message instead of the table, e.g. for an unknown backend.
+	 */
+	public async getServerState(
+		name: string,
+		signal?: AbortSignal,
+	): Promise<Record<string, string> | undefined> {
+		const [backend, server] = name.split('/');
+		if (server == null) {
+			throw new Error(`'${name}' isn't a <backend>/<server> name`);
+		}
+		const response = await this.send([`show servers state ${backend}`], signal);
+		const lines = response.split('\n');
+		// The first line is the format version, then a `# <field names>` header, which haproxy prints
+		// for any backend that exists, even without servers
+		const header = lines.find((line) => line.startsWith('# '));
+		if (header == null) {
+			throw new Error(
+				`haproxy didn't list the servers of backend ${backend} (haproxy said: ${JSON.stringify(response.trim())})`,
+			);
+		}
+		const fieldNames = header.slice(2).split(' ');
+		for (const line of lines) {
+			const values = line.split(' ');
+			const state = Object.fromEntries(
+				fieldNames.map((fieldName, i) => [fieldName, values[i]]),
+			);
+			if (state.be_name === backend && state.srv_name === server) {
+				return state;
+			}
+		}
+	}
+
+	/**
+	 * Points the server at host:port and makes it ready, then checks that haproxy reports it that way,
+	 * rejecting if it doesn't. Aborting `signal` stops waiting for haproxy and rejects.
+	 */
+	public async register(
+		name: string,
+		port: number,
+		{
+			host = '127.0.0.1',
+			signal,
+		}: { host?: string; signal?: AbortSignal } = {},
+	) {
 		const preamble = `set server ${name}`;
-		await this.send([
-			`${preamble} addr ${host} port ${port}`,
-			`${preamble} state ready`,
-		]);
+		const response = await this.send(
+			[`${preamble} addr ${host} port ${port}`, `${preamble} state ready`],
+			signal,
+		);
+		let state: Record<string, string> | undefined;
+		for (let check = 1; check <= STATE_CHECKS; check++) {
+			if (check > 1) {
+				await setTimeout(STATE_CHECK_INTERVAL, undefined, { signal });
+			}
+			state = await this.getServerState(name, signal);
+			if (
+				state?.srv_addr === host &&
+				state.srv_port === `${port}` &&
+				// eslint-disable-next-line no-bitwise -- srv_admin_state is a set of flags
+				(parseInt(state.srv_admin_state, 10) & NOT_READY_ADMIN_FLAGS) === 0
+			) {
+				return;
+			}
+		}
+		throw new Error(
+			`haproxy server ${name} isn't ready at ${host}:${port} after registering it (haproxy said: ${JSON.stringify(response.trim())}; server state: ${JSON.stringify(state)})`,
+		);
 	}
 
 	public async drain(name: string) {
