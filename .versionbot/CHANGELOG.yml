@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update golang:1.27.5 Docker digest to 1369415
+      hash: 8e133380f4701eb8632c31599abfe13661fe52f7
+      body: |
+        Update golang
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.6.2
+  title: ""
+  date: 2026-12-11T02:24:06.530Z
+- commits:
     - subject: Replace `telnet-client` with a plain socket for openvpn management
       hash: 9b5575fed298597ea97e1fc840f85b4717e36cee
       body: |
