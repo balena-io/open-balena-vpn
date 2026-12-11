@@ -82,6 +82,8 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 	private stopping = false;
 	private draining: Promise<void> | undefined;
 	private registering: Promise<boolean> | undefined;
+	// Aborted when draining starts, to stop an in-progress registration from delaying the drain
+	private readonly drainController = new AbortController();
 
 	constructor(instanceId: number, serviceId: number) {
 		super();
@@ -246,14 +248,20 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 	/**
 	 * Registers openvpn as this instance's haproxy server, retrying a few times before rejecting, which
 	 * restarts openvpn. Resolves with false if the worker was drained or stopped meanwhile, or openvpn
-	 * exited (`exitSignal`), which also stops waiting for haproxy.
+	 * exited (`exitSignal`), which stops the checks and retries but not the commands sent to haproxy.
 	 */
 	private async registerWithHAProxy(exitSignal: AbortSignal) {
 		const haproxy = new HAProxy('/var/run/haproxy.sock');
+		const stopSignal = AbortSignal.any([
+			exitSignal,
+			this.drainController.signal,
+		]);
 		for (let attempt = 1; ; attempt++) {
 			try {
+				// Not passing a `signal`, so that the commands are never abandoned in flight, which could let
+				// haproxy apply them after a drain's command
 				await haproxy.register(this.haproxyServer, this.vpnPort, {
-					signal: exitSignal,
+					checkSignal: stopSignal,
 				});
 				return true;
 			} catch (err) {
@@ -270,9 +278,9 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 				);
 			}
 			try {
-				await setTimeout(RESTART_DELAY, undefined, { signal: exitSignal });
+				await setTimeout(RESTART_DELAY, undefined, { signal: stopSignal });
 			} catch {
-				// openvpn exited
+				// openvpn exited or draining started
 				return false;
 			}
 			if (this.stopping) {
@@ -371,7 +379,10 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 		this.logger.info(
 			`setting haproxy for '${this.instanceId}' into drain mode`,
 		);
-		// Otherwise a registration still in flight could make the server ready again after this
+		// Otherwise a registration still in flight could make the server ready again after this. Only
+		// its checks and retries are stopped: its commands still run to completion first, so that haproxy
+		// can't apply them after the drain.
+		this.drainController.abort();
 		await Promise.allSettled([this.registering]);
 		try {
 			await new HAProxy('/var/run/haproxy.sock').drain(this.haproxyServer);
