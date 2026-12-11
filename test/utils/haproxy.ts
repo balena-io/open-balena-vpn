@@ -253,6 +253,51 @@ export default () => {
 				expect(err.name).to.equal('AbortError');
 			});
 
+			it('should stop checking once the check signal is aborted', async () => {
+				behaviour.droppedCommands.add(
+					'set server vpn-workers/vpn2 state ready',
+				);
+				const controller = new AbortController();
+				const registering = haproxy.register('vpn-workers/vpn2', 10002, {
+					checkSignal: controller.signal,
+				});
+				await setTimeout(100);
+				controller.abort();
+				const start = performance.now();
+				let err;
+				try {
+					await registering;
+				} catch (e) {
+					err = e;
+				}
+				expect(err).to.be.instanceOf(Error);
+				expect(err.name).to.equal('AbortError');
+				// Without the abort it would keep checking for another ~500ms
+				expect(performance.now() - start).to.be.lessThan(200);
+			});
+
+			it('should still run the commands when the check signal is aborted while sending them', async () => {
+				const controller = new AbortController();
+				const registering = haproxy.register('vpn-workers/vpn2', 10002, {
+					checkSignal: controller.signal,
+				});
+				controller.abort();
+				let err;
+				try {
+					await registering;
+				} catch (e) {
+					err = e;
+				}
+				expect(err).to.be.instanceOf(Error);
+				expect(err.name).to.equal('AbortError');
+				// It rejected only once haproxy had run both commands, so none can land after a later one
+				expect(servers.get('vpn-workers/vpn2')).to.deep.equal({
+					addr: '127.0.0.1',
+					port: 10002,
+					state: 'ready',
+				});
+			});
+
 			it("should reject if haproxy didn't make the server ready", async () => {
 				behaviour.droppedCommands.add(
 					'set server vpn-workers/vpn2 state ready',

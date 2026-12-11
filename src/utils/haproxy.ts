@@ -112,7 +112,9 @@ export class HAProxy {
 
 	/**
 	 * Points the server at host:port and makes it ready, then checks that haproxy reports it that way,
-	 * rejecting if it doesn't. Aborting `signal` stops waiting for haproxy and rejects.
+	 * rejecting if it doesn't. Aborting `signal` stops waiting for haproxy and rejects. Aborting
+	 * `checkSignal` only stops the checks, and rejects once the commands have been run: unlike `signal`
+	 * it never leaves them in flight, which could let haproxy apply them after a later command.
 	 */
 	public async register(
 		name: string,
@@ -120,19 +122,25 @@ export class HAProxy {
 		{
 			host = '127.0.0.1',
 			signal,
-		}: { host?: string; signal?: AbortSignal } = {},
+			checkSignal,
+		}: { host?: string; signal?: AbortSignal; checkSignal?: AbortSignal } = {},
 	) {
 		const preamble = `set server ${name}`;
 		const response = await this.send(
 			[`${preamble} addr ${host} port ${port}`, `${preamble} state ready`],
 			signal,
 		);
+		const stopChecks = AbortSignal.any(
+			[signal, checkSignal].filter((s) => s != null),
+		);
 		let state: Record<string, string> | undefined;
 		for (let check = 1; check <= STATE_CHECKS; check++) {
 			if (check > 1) {
-				await setTimeout(STATE_CHECK_INTERVAL, undefined, { signal });
+				await setTimeout(STATE_CHECK_INTERVAL, undefined, {
+					signal: stopChecks,
+				});
 			}
-			state = await this.getServerState(name, signal);
+			state = await this.getServerState(name, stopChecks);
 			if (
 				state?.srv_addr === host &&
 				state.srv_port === `${port}` &&
