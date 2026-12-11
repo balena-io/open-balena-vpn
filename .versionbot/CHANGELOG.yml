@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update golang:1.27.5 Docker digest to 69a6673
+      hash: ea016052b5fe8175037ad2f6403476c4d6f4b018
+      body: |
+        Update golang
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.6.3
+  title: ""
+  date: 2026-12-11T12:11:35.441Z
+- commits:
     - subject: Update golang:1.27.5 Docker digest to 1369415
       hash: 8e133380f4701eb8632c31599abfe13661fe52f7
       body: |
