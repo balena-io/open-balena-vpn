@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update dependency undici to v8.14.1
+      hash: 7c1331b0530eddbcf181f6039f7973c4c600329f
+      body: |
+        Update undici from 8.12.4 to 8.14.1
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.6.11
+  title: ""
+  date: 2026-12-12T08:07:53.367Z
+- commits:
     - subject: Update dependency lint-staged to v17.7.0
       hash: 243bb5af14857e1cb34207e94b16007e5c69530a
       body: |
