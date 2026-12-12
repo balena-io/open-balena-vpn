@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update dependency @types/netmask to v2.1.1
+      hash: 6f9e918bb39234d9a331117510071dd784aeb01d
+      body: |
+        Update @types/netmask from 2.0.6 to 2.1.1
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.6.7
+  title: ""
+  date: 2026-12-12T04:14:43.480Z
+- commits:
     - subject: Update dependency balena-sdk to v23.2.32
       hash: 387870db9e672722232b895a2a8cb6ea070e15d7
       body: |
