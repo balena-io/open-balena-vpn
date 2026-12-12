@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update dependency lint-staged to v17.6.3
+      hash: 298b2757a1cb12582173320bcbffbec9fc4729fb
+      body: |
+        Update lint-staged from 17.6.0 to 17.6.3
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.6.8
+  title: ""
+  date: 2026-12-12T05:14:02.342Z
+- commits:
     - subject: Update dependency @types/netmask to v2.1.1
       hash: 6f9e918bb39234d9a331117510071dd784aeb01d
       body: |
