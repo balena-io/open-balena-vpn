@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update dependency balena-sdk to v23.2.32
+      hash: 387870db9e672722232b895a2a8cb6ea070e15d7
+      body: |
+        Update balena-sdk from 23.2.20 to 23.2.32
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.6.6
+  title: ""
+  date: 2026-12-12T03:23:04.361Z
+- commits:
     - subject: Update dependency @types/node to v26.6.11
       hash: e28a6eb1691b45d2fb44f312689c158ca7082094
       body: |
