@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update dependency balena-sdk to v23.3.2
+      hash: a6ab332fd6fcdbdfd8b2fa1866cfc56ef901cb68
+      body: |
+        Update balena-sdk from 23.2.32 to 23.3.2
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.6.9
+  title: ""
+  date: 2026-12-12T06:10:05.138Z
+- commits:
     - subject: Update dependency lint-staged to v17.6.3
       hash: 298b2757a1cb12582173320bcbffbec9fc4729fb
       body: |
