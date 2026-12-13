@@ -50,7 +50,7 @@
     "@types/mocha": "10.0.10",
     "@types/morgan": "1.9.10",
     "@types/netmask": "2.1.1",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "@types/split": "1.0.5",
     "balena-sdk": "23.3.2",
     "bluebird": "3.7.2",
