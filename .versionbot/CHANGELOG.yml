@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update dependency @types/node to v26.6.12
+      hash: 202310dfe8c2e8745df8024118b40f9a0b132f72
+      body: |
+        Update @types/node from 26.6.11 to 26.6.12
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.6.12
+  title: ""
+  date: 2026-12-13T12:12:18.479Z
+- commits:
     - subject: Update dependency undici to v8.14.1
       hash: 7c1331b0530eddbcf181f6039f7973c4c600329f
       body: |
