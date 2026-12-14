@@ -144,6 +144,8 @@ export class HAProxy {
 			if (
 				state?.srv_addr === host &&
 				state.srv_port === `${port}` &&
+				// A missing or malformed srv_admin_state parses to NaN, and NaN & flags is 0, so check it's a number
+				/^\d+$/.test(state.srv_admin_state ?? '') &&
 				// eslint-disable-next-line no-bitwise -- srv_admin_state is a set of flags
 				(parseInt(state.srv_admin_state, 10) & NOT_READY_ADMIN_FLAGS) === 0
 			) {
