@@ -1,4 +1,23 @@
 - commits:
+    - subject: Use `VPN_HAPROXY_SOCKET` for haproxy's socket path
+      hash: 31bba5de381dfa2808ca99307c08659f2796bf73
+      body: |
+        haproxy's stats socket is configured from `VPN_HAPROXY_SOCKET` (default
+        `/run/haproxy.sock`) in haproxy.cfg.tmpl, but since 9186de8 moved
+        draining into node, node has connected to a hardcoded
+        `/var/run/haproxy.sock`. Setting `VPN_HAPROXY_SOCKET` therefore moved
+        haproxy's socket without node following it, so registering and draining
+        openvpn instances failed. Node now reads the same variable, with the
+        same default.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+  version: 12.6.16
+  title: ""
+  date: 2026-12-14T15:15:59.535Z
+- commits:
     - subject: Lock file maintenance
       hash: 4ffe008b266f2909c6c94f53b1af43815aae66eb
       body: |
