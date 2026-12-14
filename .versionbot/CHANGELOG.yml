@@ -1,4 +1,17 @@
 - commits:
+    - subject: Lock file maintenance
+      hash: 4ffe008b266f2909c6c94f53b1af43815aae66eb
+      body: |
+        Update 
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.6.15
+  title: ""
+  date: 2026-12-14T01:34:11.953Z
+- commits:
     - subject: Update dependency debian_13/openvpn to v2.6.14-1+deb13u4
       hash: 8fcd3af4230b11bb373ee63e04512d237ac6109f
       body: |
