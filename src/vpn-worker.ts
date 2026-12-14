@@ -28,6 +28,7 @@ import {
 	VPN_BASE_PORT,
 	VPN_BYTECOUNT_INTERVAL,
 	VPN_GATEWAY,
+	VPN_HAPROXY_SOCKET,
 	VPN_INSTANCE_SUBNET_BITMASK,
 } from './utils/config.ts';
 
@@ -226,7 +227,7 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 			return false;
 		}
 		// register as haproxy backend
-		this.registering = new HAProxy('/var/run/haproxy.sock').register(
+		this.registering = new HAProxy(VPN_HAPROXY_SOCKET).register(
 			this.haproxyServer,
 			this.vpnPort,
 		);
@@ -337,7 +338,7 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 		// Otherwise a registration still in flight could make the server ready again after this
 		await Promise.allSettled([this.registering]);
 		try {
-			await new HAProxy('/var/run/haproxy.sock').drain(this.haproxyServer);
+			await new HAProxy(VPN_HAPROXY_SOCKET).drain(this.haproxyServer);
 		} catch (err) {
 			// Disconnect the clients anyway, as the process is about to exit
 			this.logger.warning(
