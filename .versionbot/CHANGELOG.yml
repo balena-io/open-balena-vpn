@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update dependency debian_13/openvpn to v2.6.14-1+deb13u4
+      hash: 8fcd3af4230b11bb373ee63e04512d237ac6109f
+      body: |
+        Update debian_13/openvpn from 2.6.14-1+deb13u3 to 2.6.14-1+deb13u4
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.6.14
+  title: ""
+  date: 2026-12-14T00:11:55.179Z
+- commits:
     - subject: Update dependency balena-sdk to v23.4.0
       hash: 9876a2805d293b68a6f60acf2ef2ce31903bc445
       body: |
