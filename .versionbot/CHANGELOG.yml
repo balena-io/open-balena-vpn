@@ -1,4 +1,95 @@
 - commits:
+    - subject: Require haproxy's srv_admin_state to be a number when checking a
+        registration
+      hash: 87a5a18c7eb9ae40cd9bc612e0704b12575a315e
+      body: |
+        parseInt of a missing srv_admin_state is NaN, and NaN & flags is 0, so a
+        state without the field counted as ready.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+    - subject: Stop haproxy registration checks and retries when a drain starts
+      hash: 0de033b459009b9a423af4c4b124489ea1e394d4
+      body: |
+        A drain waits for an in-progress registration to finish, so that the
+        registration can't make the server ready again after the drain has put
+        it into drain mode. With a slow or unresponsive haproxy that wait
+        could last for the whole of the state checks, and the retries after
+        them.
+
+        Draining now aborts a new `checkSignal` of `HAProxy.register()`, which
+        stops the state checks and the delay before a retry. It deliberately
+        doesn't abort the commands themselves: they're still run to completion
+        first, as closing the connection early could let haproxy apply them
+        after the drain command. For the same reason openvpn exiting now only
+        stops the checks and retries too, where it used to abandon the
+        commands in flight.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+    - subject: Check haproxy's server state after registering, and retry
+      hash: d222257c22579a24377739e72e485cac660cfd58
+      body: |
+        A registration that haproxy didn't fully apply used to go unnoticed:
+        open-balena-vpn logged that it had registered, but the server could
+        still be in maintenance and get no clients until openvpn next
+        restarted.
+
+        `HAProxy.register` now reads the server back with `show servers state`
+        and rejects unless it has the expected address and port and no
+        maintenance or drain flag. haproxy 3.0 applies `set server ... addr`
+        asynchronously, so the state is checked up to 10 times, 50 ms apart,
+        before giving up.
+
+        The worker retries a failed registration up to 5 times, 1 s apart, and
+        then restarts openvpn as it does for any other start failure, so it
+        keeps trying until haproxy accepts it, instead of restarting openvpn on
+        the first failure. It stops retrying, without restarting openvpn, once
+        the worker is drained or stopped (a drain still needs openvpn to
+        disconnect its clients), and once openvpn has exited, which also aborts
+        a request to haproxy that is in flight.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+    - subject: Wait for haproxy to run the commands before closing its socket
+      hash: f0330880d9252a945bb824cac766ae7c4bdf1f3f
+      body: |
+        `HAProxy.register` sent `set server <name> addr ...;set server <name>
+        state ready;` and destroyed the socket as soon as the write had been
+        flushed, without reading haproxy's response. haproxy runs the commands
+        of a line one at a time and writes each one's response before running
+        the next, so when the socket was already closed by the time it wrote
+        the `addr` response, the CLI session ended and `state ready` was never
+        run. The server then stayed in the maintenance state it has from the
+        `disabled` server-template, so that openvpn instance never got any
+        clients, while open-balena-vpn logged that it had registered it.
+        `drain` had the same problem, and both resolved before haproxy had run
+        anything.
+
+        The commands are now sent as a line ending in a newline, and the socket
+        is only closed by haproxy once it has run them all (it does that in
+        non-interactive mode), with a 10 s timeout. `drain` also rejects unless
+        haproxy's response is the bare empty line of a successful `set server
+        ... state`, so an error message, or a connection closed before the
+        command ran, is reported.
+
+        The `HAProxy` constructor now also accepts `net` connect options instead
+        of a socket path, so the tests can use a fake haproxy over TCP.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+  version: 12.6.17
+  title: ""
+  date: 2026-12-15T00:12:24.121Z
+- commits:
     - subject: Use `VPN_HAPROXY_SOCKET` for haproxy's socket path
       hash: 31bba5de381dfa2808ca99307c08659f2796bf73
       body: |
