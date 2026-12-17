@@ -1,4 +1,30 @@
 - commits:
+    - subject: Update balena/open-balena-base Docker tag to v23.0.2
+      hash: 447ecf8dc9db5d4a1c92a62d1308f535344affaf
+      body: |
+        Update balena/open-balena-base from 23.0.1 to 23.0.2
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested:
+        - commits:
+            - subject: Update Node.js to v26.15.1
+              hash: 0cf16e12750ba6465f5edcb505f5bcdc85ad40b0
+              body: |
+                Update node from 26.15.0 to 26.15.1
+              footer:
+                Change-type: patch
+                change-type: patch
+              author: balena-renovate[bot]
+              nested: []
+          version: open-balena-base-23.0.2
+          title: ""
+          date: 2026-12-17T17:13:08.871Z
+  version: 12.6.18
+  title: ""
+  date: 2026-12-17T18:19:08.014Z
+- commits:
     - subject: Require haproxy's srv_admin_state to be a number when checking a
         registration
       hash: 87a5a18c7eb9ae40cd9bc612e0704b12575a315e
