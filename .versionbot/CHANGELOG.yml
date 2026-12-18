@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update rust:1-trixie Docker digest to 197e079
+      hash: b34b266d381830bc6ce3e94629e00b4b8a4e619b
+      body: |
+        Update rust
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.6.19
+  title: ""
+  date: 2026-12-18T02:11:26.605Z
+- commits:
     - subject: Update balena/open-balena-base Docker tag to v23.0.2
       hash: 447ecf8dc9db5d4a1c92a62d1308f535344affaf
       body: |
