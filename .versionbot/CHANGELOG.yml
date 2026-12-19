@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update opentelemetry-js monorepo to v0.223.3
+      hash: 1039076178b49e491958010ec47b05144e4da7c3
+      body: |
+        Update @opentelemetry/instrumentation-http from 0.223.2 to 0.223.3
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.6.29
+  title: ""
+  date: 2026-12-19T19:15:37.211Z
+- commits:
     - subject: Update golang:1.27.5 Docker digest to 3e9fdd8
       hash: f57c8648fa45e47d2c98f10162731c0a62e6c5e1
       body: |
