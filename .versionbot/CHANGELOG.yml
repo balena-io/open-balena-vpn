@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update dependency @balena/lint to ^11.1.5
+      hash: e60e6ce7f393017abea2c8596a8e8b10585a7373
+      body: |
+        Update @balena/lint from 11.1.5 to 11.1.8
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.6.20
+  title: ""
+  date: 2026-12-19T01:21:48.849Z
+- commits:
     - subject: Update rust:1-trixie Docker digest to 197e079
       hash: b34b266d381830bc6ce3e94629e00b4b8a4e619b
       body: |
