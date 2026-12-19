@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update golang:1.27.5 Docker digest to 3e9fdd8
+      hash: f57c8648fa45e47d2c98f10162731c0a62e6c5e1
+      body: |
+        Update golang
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.6.28
+  title: ""
+  date: 2026-12-19T17:28:10.646Z
+- commits:
     - subject: Update dependency @balena/lint to ^11.2.3
       hash: 08c23ddf2cd044f33e4fee95bb3df414a50cd797
       body: |
