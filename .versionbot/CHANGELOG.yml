@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update golang:1.27.5 Docker digest to 4e7a11d
+      hash: 4e5a851df21bd06b09c860eaeed493c1677da4be
+      body: |
+        Update golang
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.6.26
+  title: ""
+  date: 2026-12-19T11:20:46.854Z
+- commits:
     - subject: Update rust:1-trixie Docker digest to a3425cc
       hash: b2d3faa6ceedaa0dfbc2af35c2b08140ee948c7b
       body: |
