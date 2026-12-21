@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update rust:1-trixie Docker digest to d8efef4
+      hash: cab8ae8512b560e4f0840bfee0f0ae094f771839
+      body: |
+        Update rust
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.6.32
+  title: ""
+  date: 2026-12-21T16:13:13.148Z
+- commits:
     - subject: Lock file maintenance
       hash: 87409148958599a3f29469b7f7ebac6a82a1ec06
       body: |
