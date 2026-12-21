@@ -276,6 +276,29 @@ describe('Invalid username', function () {
 	});
 });
 
+describe('Lost management connection', function () {
+	this.timeout(30 * 1000);
+
+	it('should reconnect without restarting openvpn, and keep authorising clients', async function () {
+		const user6 = '00000000000000000000000000000006';
+		await mockApi
+			.forGet(`/services/vpn/auth/${user6}`)
+			.forHostname(apiHostname)
+			.once()
+			.thenReply(200, 'OK');
+		const pid = vpnWorker.pid();
+		// Private, as only this test needs to drop the connection
+		await vpnWorker['vpn']!.disconnect();
+		// It reconnects after 1s; a CONNECT sent before then would be lost, and the client disconnected
+		await setTimeout(3000);
+		const client = vpnClient.create(vpnDefaultOpts);
+		client.authenticate(user6, 'pass');
+		await client.connect();
+		await client.disconnect();
+		expect(vpnWorker.pid()).to.equal(pid);
+	});
+});
+
 describe('VPN proxy', function () {
 	this.timeout(30 * 1000);
 
