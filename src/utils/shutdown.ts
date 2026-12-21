@@ -37,3 +37,24 @@ export const drainAll = async (
 		timer.abort();
 	}
 };
+
+/**
+ * Runs the flushers, such as the ones for Sentry and OpenTelemetry, at once and resolves when they
+ * have all finished, whether they succeeded or failed, or after `timeoutMs`, as an exporter
+ * that can't reach its collector keeps retrying for much longer.
+ */
+export const flushAll = async (
+	flushers: Array<() => unknown>,
+	timeoutMs: number,
+): Promise<void> => {
+	const timer = new AbortController();
+	try {
+		await Promise.race([
+			// Promise.try, so that a flusher that throws synchronously can't skip the others
+			Promise.allSettled(flushers.map((flush) => Promise.try(flush))),
+			setTimeout(timeoutMs, undefined, { signal: timer.signal }),
+		]);
+	} finally {
+		timer.abort();
+	}
+};

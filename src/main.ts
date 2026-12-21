@@ -18,6 +18,7 @@
 import { metrics } from '@balena/node-metrics-gatherer';
 import express from 'express';
 
+import { sdk } from './init-instrumentation.ts';
 import { apiServer } from './api.ts';
 import proxyWorker from './proxy-worker.ts';
 import { VpnWorker } from './vpn-worker.ts';
@@ -42,8 +43,9 @@ import {
 	Metrics,
 	observeSessionBitrates,
 } from './utils/metrics.ts';
+import { Sentry } from './utils/errors.ts';
 import { service } from './utils/service.ts';
-import { drainAll } from './utils/shutdown.ts';
+import { drainAll, flushAll } from './utils/shutdown.ts';
 
 const masterLogger = getLogger('master');
 
@@ -61,6 +63,12 @@ process.on('SIGUSR2', () => {
 	const verbose = toggleVerbose();
 	masterLogger.notice(`verbose logging ${verbose ? 'enabled' : 'disabled'}`);
 });
+
+// process.exit() skips the exporters' own shutdown, which would lose what they have batched
+const flushAndExit = async (code: number) => {
+	await flushAll([() => Sentry.flush(2000), () => sdk.shutdown()], 2000);
+	process.exit(code);
+};
 
 let shuttingDown = false;
 const shutdown = async () => {
@@ -81,7 +89,7 @@ const shutdown = async () => {
 			`openvpn instance(s) still draining after ${SIGTERM_DRAIN_TIMEOUT_MS}ms, exiting`,
 		);
 	}
-	process.exit(0);
+	await flushAndExit(0);
 };
 
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
@@ -160,5 +168,5 @@ try {
 	void service.scheduleHeartbeat();
 } catch (err) {
 	console.error('Error starting:', err);
-	process.exit(1);
+	await flushAndExit(1);
 }

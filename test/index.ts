@@ -22,6 +22,7 @@ import serviceTests from './service.ts';
 import shutdownTests from './shutdown.ts';
 import sigtermTimeoutTests from './sigterm-timeout.ts';
 import utilsTests from './utils/index.ts';
+import telemetryTests from './telemetry.ts';
 import throttlingTests from './throttling.ts';
 import { startMockApi, stopMockApi } from './mock-api.ts';
 
@@ -50,6 +51,9 @@ describe('shutdown', () => {
 });
 describe('sigterm-timeout', () => {
 	sigtermTimeoutTests();
+});
+describe('telemetry', () => {
+	telemetryTests();
 });
 describe('throttling', () => {
 	throttlingTests();
