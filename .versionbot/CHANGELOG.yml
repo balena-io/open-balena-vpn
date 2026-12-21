@@ -1,4 +1,30 @@
 - commits:
+    - subject: Update balena/open-balena-base Docker tag to v23.0.4
+      hash: 597715594badfe03fa813e49167acc68293f1ca7
+      body: |
+        Update balena/open-balena-base from 23.0.3 to 23.0.4
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested:
+        - commits:
+            - subject: Update debian:13 Docker digest to db311a2
+              hash: eda99d789959d82c60ec3eee3f43c89f603b1932
+              body: |
+                Update debian
+              footer:
+                Change-type: patch
+                change-type: patch
+              author: balena-renovate[bot]
+              nested: []
+          version: open-balena-base-23.0.4
+          title: ""
+          date: 2026-12-20T21:11:12.648Z
+  version: 12.6.30
+  title: ""
+  date: 2026-12-21T14:11:51.626Z
+- commits:
     - subject: Update opentelemetry-js monorepo to v0.223.3
       hash: 1039076178b49e491958010ec47b05144e4da7c3
       body: |
