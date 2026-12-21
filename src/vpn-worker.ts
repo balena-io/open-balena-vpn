@@ -23,7 +23,6 @@ import {
 	DEFAULT_SIGTERM_TIMEOUT,
 	MAXIMUM_DRAIN_DELAY,
 	VPN_BASE_IP,
-	VPN_BASE_MANAGEMENT_PORT,
 	VPN_BASE_MASK,
 	VPN_BASE_PORT,
 	VPN_BYTECOUNT_INTERVAL,
@@ -33,7 +32,11 @@ import {
 } from './utils/config.ts';
 
 import { getLogger, isVerbose } from './utils/index.ts';
-import { VpnManager, type VpnClientBytecountData } from './utils/openvpn.ts';
+import {
+	VpnManager,
+	type ManagementAddress,
+	type VpnClientBytecountData,
+} from './utils/openvpn.ts';
 import { Netmask } from './utils/netmask.ts';
 import { Metrics, recordSessionBitrate } from './utils/metrics.ts';
 import { HAProxy } from './utils/haproxy.ts';
@@ -51,6 +54,9 @@ const getInstanceSubnet = (instanceId: number) => {
  * case of a long lived substring it can result in unnecessary memory usage.
  */
 const flatstr = (s: string): string => Buffer.from(s).toString();
+
+// Only root can use this directory, as the management interface carries every device's credentials
+const MANAGEMENT_SOCKET_DIR = '/run/openvpn-management';
 
 // How long to wait before starting openvpn again after it exited or failed to start
 const RESTART_DELAY = 1000;
@@ -73,7 +79,7 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 	private readonly serviceId: number;
 	private readonly logger: winston.Logger;
 	private readonly vpnPort: number;
-	private readonly mgtPort: number;
+	private readonly management: ManagementAddress;
 	private readonly haproxyServer: string;
 	private readonly clientCache = new Map<number, ClientEntry>();
 	// openvpn is not started with --management-client-auth so it never sends >CLIENT:DISCONNECT, which
@@ -92,7 +98,9 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 		this.serviceId = serviceId;
 		this.logger = getLogger('vpn', serviceId, instanceId);
 		this.vpnPort = VPN_BASE_PORT + instanceId;
-		this.mgtPort = VPN_BASE_MANAGEMENT_PORT + instanceId;
+		this.management = {
+			path: `${MANAGEMENT_SOCKET_DIR}/server-${instanceId}.sock`,
+		};
 		this.haproxyServer = `vpn-workers/vpn${instanceId}`;
 	}
 
@@ -145,7 +153,7 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 			const vpn = new VpnManager(
 				this.instanceId,
 				this.vpnPort,
-				this.mgtPort,
+				this.management,
 				getInstanceSubnet(this.instanceId),
 				VPN_GATEWAY,
 			);

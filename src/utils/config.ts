@@ -127,12 +127,8 @@ export const VPN_INSTANCE_SUBNET_BITMASK = Math.max(
 		VPN_BASE_MASK + Math.ceil(Math.log2(VPN_INSTANCE_COUNT)),
 	),
 );
-// VPN_INSTANCE_ID (1-indexed) is added to the base ports
+// VPN_INSTANCE_ID (1-indexed) is added to the base port
 export const VPN_BASE_PORT = intVar('VPN_BASE_PORT', 10000);
-export const VPN_BASE_MANAGEMENT_PORT = intVar(
-	'VPN_BASE_MANAGEMENT_PORT',
-	20000,
-);
 
 // seconds, 0 disables bytecount reporting
 export const VPN_BYTECOUNT_INTERVAL = intVar('VPN_BYTECOUNT_INTERVAL', 60);

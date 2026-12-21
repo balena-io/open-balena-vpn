@@ -19,8 +19,8 @@ Networking is configured by a number of environmental variables:
 
 * `VPN_GATEWAY` (*optional*) dictates the server end of the p2p connection
 * `VPN_BASE_SUBNET` in CIDR notation is the entire subnet used for all servers
-* `VPN_INSTANCE_SUBNET_BITMASK` is the VLSM to split `VPN_BASE_SUBNET` into
-  `VPN_BASE_PORT` and `VPN_BASE_MANAGEMENT_PORT`
+* `VPN_INSTANCE_SUBNET_BITMASK` is the VLSM to split `VPN_BASE_SUBNET` into per-instance subnets
+* `VPN_BASE_PORT` is the base port that openvpn instances listen on
 
 Given a base subnet of `100.64.0.0/10` and a per-instance VLSM of `20` a server
 the first instance subnet would be `100.64.0.0/20` and the second would be
@@ -39,8 +39,9 @@ process, with the max clients per server being
 the base subnet. A VLSM of `20` will allow for 4,094 clients per instance, and a
 base subnet of size `/10` will allow for a total of 4,194,302 clients.
 
-Base ports are increments by the process instance ID (1-indexed) to calculate
-the port for that instance.
+The base port is incremented by the process instance ID (1-indexed) to calculate
+the port for that instance. Each instance's management interface is a unix socket,
+`/run/openvpn-management/server-${id}.sock`, in a directory only root can access.
 
 ## DNS
 
