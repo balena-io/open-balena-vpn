@@ -329,13 +329,17 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 			}
 		});
 
-		vpn.on('client:established', (clientId, data) => {
+		vpn.on('client:established', (clientId, env) => {
+			const commonName = env.get('common_name');
 			this.logger.info(
-				`connection established with client_id=${clientId} uuid=${data.common_name}`,
+				`connection established with client_id=${clientId} uuid=${commonName}`,
 			);
+			if (commonName == null) {
+				return;
+			}
 			// We need to flatten the uuid because otherwise it's a sliced string and keeps the
 			// original, rather large, string in memory forever
-			const uuid = flatstr(data.common_name);
+			const uuid = flatstr(commonName);
 			// Without --duplicate-cn openvpn disconnects any existing client with the same common name
 			// when a new one connects, so a previous entry for this uuid belongs to a client that is gone
 			const previousClientId = this.clientIdsByUuid.get(uuid);
@@ -378,8 +382,7 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 			);
 			return;
 		}
-		const bytesReceived = parseInt(data.bytes_received, 10);
-		const bytesSent = parseInt(data.bytes_sent, 10);
+		const { bytes_received: bytesReceived, bytes_sent: bytesSent } = data;
 		const rxDelta = bytesReceived - clientEntry.bytes_received;
 		const txDelta = bytesSent - clientEntry.bytes_sent;
 		const timeDelta = process.hrtime()[0] - clientEntry.ts;
