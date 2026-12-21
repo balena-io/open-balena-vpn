@@ -83,6 +83,14 @@ export const LEARN_ADDRESS_LOG_DIR = optionalVar(
 export const SIGTERM_TIMEOUT_MS =
 	intVar('SIGTERM_TIMEOUT_MS', undefined) ??
 	intVar('DEFAULT_SIGTERM_TIMEOUT', 120) * SECONDS;
+// Below this there is no time to drain, flush (up to 2 seconds) and exit before the kill
+if (SIGTERM_TIMEOUT_MS < 5 * SECONDS) {
+	throw new Error('SIGTERM_TIMEOUT_MS must be at least 5000');
+}
+// milliseconds, how much of SIGTERM_TIMEOUT_MS is left for draining. The rest is for logging, flushing
+// and exiting, so that the process exits by itself before s6 or the kubelet kill it.
+export const SIGTERM_DRAIN_TIMEOUT_MS =
+	SIGTERM_TIMEOUT_MS - Math.min(5 * SECONDS, SIGTERM_TIMEOUT_MS / 2);
 // We convert the drain rate per minute to the equivalent max delay for ease of use elsewhere
 export const MAXIMUM_DRAIN_DELAY = Math.round(
 	(1 * MINUTES) / intVar('MINIMUM_DRAIN_RATE_PER_MINUTE', 500),

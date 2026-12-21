@@ -22,8 +22,8 @@ import { promisify } from 'node:util';
 
 const fixture = new URL('./fixtures/print-sigterm-timeout.ts', import.meta.url);
 
-// Resolves SIGTERM_TIMEOUT_MS in a fresh process, as config.ts reads the environment on import
-const resolveTimeout = async (env: Record<string, string>) => {
+// Resolves the SIGTERM timeout and drain budget in a fresh process, as config.ts reads the environment on import
+const resolveConfig = async (env: Record<string, string>) => {
 	const { stdout } = await promisify(execFile)(
 		process.execPath,
 		[fileURLToPath(fixture)],
@@ -37,7 +37,7 @@ const resolveTimeout = async (env: Record<string, string>) => {
 			},
 		},
 	);
-	return Number(stdout);
+	return JSON.parse(stdout) as { timeout: number; drain: number };
 };
 
 export default () => {
@@ -46,37 +46,57 @@ export default () => {
 		this.timeout(10_000);
 
 		it('should default to 120 seconds', async () => {
-			expect(await resolveTimeout({})).to.equal(120_000);
+			const { timeout } = await resolveConfig({});
+			expect(timeout).to.equal(120_000);
 		});
 
 		it('should read SIGTERM_TIMEOUT_MS in milliseconds', async () => {
-			expect(await resolveTimeout({ SIGTERM_TIMEOUT_MS: '90500' })).to.equal(
-				90_500,
-			);
+			const { timeout } = await resolveConfig({ SIGTERM_TIMEOUT_MS: '90500' });
+			expect(timeout).to.equal(90_500);
 		});
 
 		it('should fall back to DEFAULT_SIGTERM_TIMEOUT in seconds', async () => {
-			expect(
-				await resolveTimeout({ DEFAULT_SIGTERM_TIMEOUT: '1800' }),
-			).to.equal(1_800_000);
+			const { timeout } = await resolveConfig({
+				DEFAULT_SIGTERM_TIMEOUT: '1800',
+			});
+			expect(timeout).to.equal(1_800_000);
 		});
 
 		it('should prefer SIGTERM_TIMEOUT_MS over DEFAULT_SIGTERM_TIMEOUT', async () => {
-			expect(
-				await resolveTimeout({
-					SIGTERM_TIMEOUT_MS: '1790000',
-					DEFAULT_SIGTERM_TIMEOUT: '1800',
-				}),
-			).to.equal(1_790_000);
+			const { timeout } = await resolveConfig({
+				SIGTERM_TIMEOUT_MS: '1790000',
+				DEFAULT_SIGTERM_TIMEOUT: '1800',
+			});
+			expect(timeout).to.equal(1_790_000);
 		});
 
 		it('should treat an empty SIGTERM_TIMEOUT_MS as unset', async () => {
-			expect(
-				await resolveTimeout({
-					SIGTERM_TIMEOUT_MS: '',
-					DEFAULT_SIGTERM_TIMEOUT: '30',
-				}),
-			).to.equal(30_000);
+			const { timeout } = await resolveConfig({
+				SIGTERM_TIMEOUT_MS: '',
+				DEFAULT_SIGTERM_TIMEOUT: '30',
+			});
+			expect(timeout).to.equal(30_000);
+		});
+
+		it('should leave the last 5 seconds of the timeout for exiting', async () => {
+			const { drain } = await resolveConfig({ SIGTERM_TIMEOUT_MS: '1800000' });
+			expect(drain).to.equal(1_795_000);
+		});
+
+		it('should leave half of a timeout shorter than 10 seconds for exiting', async () => {
+			const { drain } = await resolveConfig({ SIGTERM_TIMEOUT_MS: '6000' });
+			expect(drain).to.equal(3_000);
+		});
+
+		it('should refuse a timeout too short to exit within', async () => {
+			let err: Error | undefined;
+			try {
+				await resolveConfig({ SIGTERM_TIMEOUT_MS: '4999' });
+			} catch (e) {
+				err = e;
+			}
+			expect(err).to.be.instanceOf(Error);
+			expect(err?.message).to.match(/SIGTERM_TIMEOUT_MS must be at least 5000/);
 		});
 	});
 };

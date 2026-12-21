@@ -20,7 +20,7 @@ import { EventEmitter } from 'node:events';
 import { setTimeout } from 'timers/promises';
 import type winston from 'winston';
 import {
-	SIGTERM_TIMEOUT_MS,
+	SIGTERM_DRAIN_TIMEOUT_MS,
 	MAXIMUM_DRAIN_DELAY,
 	VPN_BASE_IP,
 	VPN_BASE_MASK,
@@ -142,7 +142,7 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 
 	/**
 	 * Puts this instance's haproxy server into drain mode and disconnects its clients, spaced out
-	 * over SIGTERM_TIMEOUT_MS. openvpn isn't restarted after this.
+	 * over SIGTERM_DRAIN_TIMEOUT_MS. openvpn isn't restarted after this.
 	 */
 	public drain() {
 		this.draining ??= this.drainConnections();
@@ -429,11 +429,11 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 
 		if (vpn != null && clientCount > 0) {
 			this.logger.info(
-				`attempt to drain ${clientCount} connected clients in ${SIGTERM_TIMEOUT_MS}ms`,
+				`attempt to drain ${clientCount} connected clients in ${SIGTERM_DRAIN_TIMEOUT_MS}ms`,
 			);
 			const delayMs = Math.min(
 				MAXIMUM_DRAIN_DELAY,
-				SIGTERM_TIMEOUT_MS / clientCount,
+				SIGTERM_DRAIN_TIMEOUT_MS / clientCount,
 			);
 			this.logger.info(
 				`connection draining ${clientCount} clients, spaced by ${delayMs}ms`,

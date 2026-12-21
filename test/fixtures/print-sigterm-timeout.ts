@@ -15,7 +15,15 @@
 	along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-// Prints the SIGTERM timeout that src/utils/config.ts resolves from the environment
-import { SIGTERM_TIMEOUT_MS } from '../../src/utils/config.ts';
+// Prints the SIGTERM timeout and drain budget that src/utils/config.ts resolves from the environment
+import {
+	SIGTERM_DRAIN_TIMEOUT_MS,
+	SIGTERM_TIMEOUT_MS,
+} from '../../src/utils/config.ts';
 
-process.stdout.write(`${SIGTERM_TIMEOUT_MS}\n`);
+process.stdout.write(
+	JSON.stringify({
+		timeout: SIGTERM_TIMEOUT_MS,
+		drain: SIGTERM_DRAIN_TIMEOUT_MS,
+	}),
+);
