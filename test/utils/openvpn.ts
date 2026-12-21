@@ -238,7 +238,7 @@ export default () => {
 
 		it('should resolve with SUCCESS and reject with ERROR replies, in order', async () => {
 			const bytecount = manager.exec('bytecount 60');
-			const killError = manager.killClient('abc').then(
+			const killError = manager.exec('kill abc').then(
 				() => undefined,
 				(e: Error) => e,
 			);

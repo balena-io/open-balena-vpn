@@ -36,8 +36,6 @@ const getIPv4InterfaceInfo = (iface?: string): os.NetworkInterfaceInfo[] => {
 
 export const TRUST_PROXY = trustProxyVar('TRUST_PROXY', false);
 
-export const VPN_API_PORT = intVar('VPN_API_PORT', 30000);
-
 // haproxy's admin socket, with the same default as config/confd/templates/haproxy.cfg.tmpl
 export const VPN_HAPROXY_SOCKET = optionalVar(
 	'VPN_HAPROXY_SOCKET',

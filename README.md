@@ -51,9 +51,12 @@ allowing for lookup of connected device VPN addresses via uuid.
 
 ## Client Authentication / State
 
-VPN client authentication is initiated via an event from the vpn management
-console which proxies the credentials to the balena api which ultimately
-decides the fate of the client.
+openvpn runs with `--management-client-auth`, so it asks the management
+interface to authorise each client. The credentials (the device uuid and its api
+key) are checked with the balena api, which ultimately decides the fate of the
+client, and the answer is sent back over the management interface. The same
+notifications tell when clients connect and disconnect, which is reported to the
+balena api as the device's VPN state.
 
 Rejected clients have their auth failure response delayed by `DELAY_ON_AUTH_FAIL`
 milliseconds (default `10000`) in order to slow down clients that retry
