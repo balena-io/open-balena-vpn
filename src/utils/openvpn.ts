@@ -634,8 +634,15 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 		this.emit('manager:connect');
 	}
 
-	public disconnect() {
-		this.socket?.destroy();
+	/** Closes the management connection, resolving once it has closed and `manager:close` was emitted */
+	public async disconnect() {
+		const { socket } = this;
+		if (socket == null || socket.closed) {
+			return;
+		}
+		const closed = once(socket, 'close');
+		socket.destroy();
+		await closed;
 	}
 
 	private onManagementData = (data: string) => {

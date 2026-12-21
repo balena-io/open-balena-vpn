@@ -166,7 +166,7 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 					this.logger.crit(msg);
 				}
 			};
-			const starting = this.startVpn(vpn, exitController.signal);
+			const starting = this.startVpn(vpn, clients, exitController.signal);
 			try {
 				const exitedWhileStarting = await Promise.race([
 					starting.then(() => undefined),
@@ -190,7 +190,7 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 			// but is still running
 			this.running = false;
 			vpn.removeAllListeners();
-			vpn.disconnect();
+			void vpn.disconnect();
 			vpn.stop();
 			this.vpn = undefined;
 			// Its clients have gone with it
@@ -207,7 +207,11 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 	 * Resolves with whether openvpn was started and registered with haproxy, which it isn't if the
 	 * worker was drained or stopped meanwhile, or openvpn exited (`exitSignal`) while registering
 	 */
-	private async startVpn(vpn: VpnManager, exitSignal: AbortSignal) {
+	private async startVpn(
+		vpn: VpnManager,
+		clients: VpnClients,
+		exitSignal: AbortSignal,
+	) {
 		this.logger.notice('starting...');
 		await vpn.start();
 		this.logger.info(`openvpn process (pid=${vpn.pid()}) started`);
@@ -223,6 +227,21 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 		await vpn.enableBytecountReporting(VPN_BYTECOUNT_INTERVAL);
 		await vpn.releaseHold();
 		this.logger.info(`management hold released, openvpn initialised`);
+		clients.watchConnection(() => {
+			if (this.stopping) {
+				// Restarting would disconnect every client at once, rather than drain them, so keep
+				// trying until the drain ends, as disconnects aren't reported until it has reconnected
+				this.logger.crit(
+					'could not reconnect to the management interface while draining, still trying',
+				);
+				return true;
+			}
+			this.logger.crit(
+				'could not reconnect to the management interface, stopping openvpn to restart it',
+			);
+			vpn.stop();
+			return false;
+		});
 		if (this.stopping) {
 			// Draining started meanwhile, so the haproxy server must stay in drain mode
 			return false;

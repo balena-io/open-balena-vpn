@@ -25,7 +25,7 @@ import {
 	type DeviceAuthResult,
 	INVALID_USERNAME,
 } from './utils/auth.ts';
-import { DELAY_ON_AUTH_FAIL } from './utils/config.ts';
+import { DELAY_ON_AUTH_FAIL, VPN_BYTECOUNT_INTERVAL } from './utils/config.ts';
 import type { DeviceSessions } from './utils/device-sessions.ts';
 import { captureException } from './utils/errors.ts';
 import { withSpan } from './utils/index.ts';
@@ -34,7 +34,13 @@ import type {
 	ClientEnv,
 	VpnClientBytecountData,
 	VpnManager,
+	VpnStatusClient,
 } from './utils/openvpn.ts';
+
+// How many times to try reconnecting to the management interface, and how long to wait before each
+// attempt, before giving up
+const RECONNECT_ATTEMPTS = 5;
+const RECONNECT_DELAY = 1000;
 
 /**
  * This "flattens" a string. It instantiates it in its own memory and removes references
@@ -55,8 +61,8 @@ interface Session {
 }
 
 /**
- * The latest CONNECT or REAUTH of a client that hasn't been answered, or (for CONNECT) has been
- * authorised but hasn't connected yet
+ * The latest CONNECT or REAUTH of a client that hasn't been answered, or has been authorised but
+ * hasn't connected yet (for CONNECT), or has been denied but hasn't disconnected yet
  */
 interface PendingAuth {
 	keyId: number;
@@ -67,8 +73,18 @@ interface PendingAuth {
 	controller: AbortController;
 	/** Set once any of the client's keys has been authorised as this device */
 	uuid?: string;
-	/** Whether it has been decided */
-	decided?: boolean;
+	/** The command that answers it, once decided */
+	decision?: string;
+	/**
+	 * Whether the decision has been sent. One that couldn't be (eg while the management connection
+	 * was lost) is sent again once reconnected, if the client is still there
+	 */
+	sent?: boolean;
+	/**
+	 * Whether to forget it once the decision has been sent, rather than wait for ESTABLISHED or
+	 * DISCONNECT
+	 */
+	removeWhenSent?: boolean;
 }
 
 const toNumber = (value: string | undefined) => {
@@ -90,6 +106,11 @@ export class VpnClients {
 	private readonly devices: DeviceSessions;
 	private readonly logger: winston.Logger;
 	private readonly delayOnAuthFail: number;
+	private readonly reconnectAttempts: number;
+	private readonly reconnectDelay: number;
+	/** Aborted by `close()` */
+	private readonly closeController = new AbortController();
+	private reconnecting = false;
 	private readonly sessions = new Map<number, Session>();
 	private readonly pendingAuths = new Map<number, PendingAuth>();
 	private closed = false;
@@ -99,13 +120,19 @@ export class VpnClients {
 		instanceId: number,
 		devices: DeviceSessions,
 		logger: winston.Logger,
-		{ delayOnAuthFail = DELAY_ON_AUTH_FAIL } = {},
+		{
+			delayOnAuthFail = DELAY_ON_AUTH_FAIL,
+			reconnectAttempts = RECONNECT_ATTEMPTS,
+			reconnectDelay = RECONNECT_DELAY,
+		} = {},
 	) {
 		this.vpn = vpn;
 		this.instanceId = instanceId;
 		this.devices = devices;
 		this.logger = logger;
 		this.delayOnAuthFail = delayOnAuthFail;
+		this.reconnectAttempts = reconnectAttempts;
+		this.reconnectDelay = reconnectDelay;
 
 		vpn.on('client:connect', (clientId, keyId, env) => {
 			this.authenticate(clientId, keyId, env, false);
@@ -135,6 +162,7 @@ export class VpnClients {
 	 */
 	public close() {
 		this.closed = true;
+		this.closeController.abort();
 		for (const pending of this.pendingAuths.values()) {
 			pending.controller.abort();
 		}
@@ -206,17 +234,15 @@ export class VpnClients {
 			// We need to flatten the uuid because otherwise it's a sliced string and keeps the
 			// original, rather large, string in memory forever
 			pending.uuid = flatstr(username!);
-			pending.decided = true;
 			const current = this.pendingAuths.get(clientId);
 			if (current?.controller === pending.controller) {
 				// A later key of the same client, which may be the one that connects
 				current.uuid ??= pending.uuid;
 			}
-			if (reauth && current === pending) {
-				// No ESTABLISHED follows a REAUTH
-				this.pendingAuths.delete(clientId);
-			}
-			await this.send(clientId, `client-auth-nt ${clientId} ${pending.keyId}`);
+			pending.decision = `client-auth-nt ${clientId} ${pending.keyId}`;
+			// No ESTABLISHED follows a REAUTH
+			pending.removeWhenSent = reauth;
+			await this.sendDecision(clientId, pending);
 			return;
 		}
 
@@ -230,37 +256,178 @@ export class VpnClients {
 				return;
 			}
 		}
-		pending.decided = true;
-		if (this.pendingAuths.get(clientId) === pending) {
-			this.pendingAuths.delete(clientId);
-		}
-		await this.send(
-			clientId,
-			`client-deny ${clientId} ${pending.keyId} "auth failed"`,
-		);
+		// Kept until its DISCONNECT, as openvpn still lists the client for a few seconds, and
+		// `reconcile` would otherwise take it for one whose CONNECT was lost
+		pending.decision = `client-deny ${clientId} ${pending.keyId} "auth failed"`;
+		await this.sendDecision(clientId, pending);
 	}
 
-	private async send(clientId: number, command: string) {
-		if (this.closed) {
+	private async sendDecision(clientId: number, pending: PendingAuth) {
+		if (this.closed || pending.decision == null) {
 			return;
 		}
 		try {
-			await this.vpn.exec(command);
+			await this.vpn.exec(pending.decision);
 		} catch (err) {
-			// Most likely the client disconnected meanwhile
+			// Most likely the client disconnected meanwhile, and its DISCONNECT will forget it, or the
+			// management connection was lost, and reconnecting will send it again
 			this.logger.info(
 				`failed to send the decision for client_id=${clientId}: ${err.message}`,
+			);
+			return;
+		}
+		pending.sent = true;
+		if (pending.removeWhenSent && this.pendingAuths.get(clientId) === pending) {
+			this.pendingAuths.delete(clientId);
+		}
+	}
+
+	private async killClient(clientId: number, reason: string) {
+		this.logger.warning(`disconnecting client_id=${clientId}, ${reason}`);
+		try {
+			await this.vpn.killClientId(clientId);
+		} catch (err) {
+			this.logger.info(
+				`failed to disconnect client_id=${clientId}: ${err.message}`,
 			);
 		}
 	}
 
-	private established(clientId: number, env: ClientEnv) {
-		const pending = this.pendingAuths.get(clientId);
-		if (pending?.decided === true) {
-			this.pendingAuths.delete(clientId);
+	/**
+	 * Once openvpn has initialised, reconnects to the management interface whenever the connection
+	 * is lost, and then catches up with what was missed meanwhile. Calls `onLost` each time it has
+	 * failed `reconnectAttempts` times in a row, which returns whether to keep trying.
+	 */
+	public watchConnection(onLost: () => boolean) {
+		this.vpn.on('manager:close', () => {
+			if (!this.closed && !this.reconnecting) {
+				void this.reconnect(onLost);
+			}
+		});
+	}
+
+	private async reconnect(onLost: () => boolean) {
+		this.reconnecting = true;
+		try {
+			for (let attempt = 1; ; attempt++) {
+				try {
+					await setTimeout(this.reconnectDelay, undefined, {
+						signal: this.closeController.signal,
+					});
+				} catch {
+					// openvpn has gone
+					return;
+				}
+				try {
+					await this.vpn.connect();
+					// openvpn keeps the env filter across management connections, but this doesn't rely on
+					// it. Bytecount reporting is reset with each connection
+					await this.vpn.enableClientEnvFilter();
+					await this.vpn.enableBytecountReporting(VPN_BYTECOUNT_INTERVAL);
+					// Reconcile as soon as the reply has been read, before handling the notifications
+					// that followed it
+					await this.vpn.status((clients) => {
+						if (!this.closed) {
+							this.reconcile(clients);
+						}
+					});
+					if (this.closed) {
+						return;
+					}
+					this.logger.notice('reconnected to the management interface');
+					return;
+				} catch (err) {
+					this.logger.warning(
+						`failed to reconnect to the management interface (attempt ${attempt} of ${this.reconnectAttempts}): ${err.message}`,
+					);
+					// Wait for it to close, so that its `manager:close` doesn't start reconnecting again
+					await this.vpn.disconnect();
+				}
+				if (attempt === this.reconnectAttempts) {
+					if (this.closed || !onLost()) {
+						return;
+					}
+					attempt = 0;
+				}
+			}
+		} finally {
+			this.reconnecting = false;
 		}
-		// Otherwise it's a later key that hasn't been answered yet, which its DISCONNECT still cancels
-		const uuid = pending?.uuid;
+	}
+
+	/**
+	 * Catches up with the notifications that were lost while the management connection was down,
+	 * from openvpn's list of its clients. openvpn drops notifications while no one is connected, and
+	 * clients waiting to be authorised wait for an answer to a CONNECT that may never have arrived.
+	 * A lost REAUTH can't be told apart from a connected client, so it's left unanswered: openvpn
+	 * disconnects the client once its deferred authentication expires (after `hand-window`, or half
+	 * of `reneg-sec` if that's longer), and the client reconnects.
+	 */
+	public reconcile(clients: VpnStatusClient[]) {
+		const listed = new Map(clients.map((client) => [client.clientId, client]));
+		for (const clientId of Array.from(this.sessions.keys())) {
+			if (!listed.has(clientId)) {
+				// Its DISCONNECT was lost
+				this.removeSession(clientId);
+			}
+		}
+		for (const [clientId, pending] of this.pendingAuths) {
+			if (!listed.has(clientId)) {
+				pending.controller.abort();
+				this.pendingAuths.delete(clientId);
+			}
+		}
+		for (const client of clients) {
+			const { clientId } = client;
+			const pending = this.pendingAuths.get(clientId);
+			if (!this.sessions.has(clientId)) {
+				if (client.virtualAddress !== '') {
+					// openvpn only assigns an address once the client has been authorised and connected
+					const uuid = pending?.uuid;
+					if (uuid == null) {
+						void this.killClient(
+							clientId,
+							'which is connected but was not authorised here',
+						);
+						continue;
+					}
+					// Its ESTABLISHED was lost
+					this.takeConnectedPending(clientId);
+					this.addSession(clientId, uuid, client);
+				} else if (pending == null) {
+					// openvpn sends the CONNECT just before it records the username, which is UNDEF
+					// until then, while the client is still in its handshake
+					if (client.username !== 'UNDEF') {
+						// Its CONNECT was lost, so it would wait for an answer until it gives up
+						void this.killClient(clientId, 'whose CONNECT was lost');
+					}
+					continue;
+				}
+			}
+			// Only the latest key's decision is kept to be sent again
+			if (pending?.decision != null && pending.sent !== true) {
+				void this.sendDecision(clientId, pending);
+			}
+		}
+	}
+
+	/** Forgets the pending auth of a client that has connected, once it has been answered */
+	private takeConnectedPending(clientId: number) {
+		const pending = this.pendingAuths.get(clientId);
+		if (pending == null) {
+			return;
+		}
+		if (pending.decision != null && pending.sent === true) {
+			this.pendingAuths.delete(clientId);
+		} else {
+			// A later key that hasn't been answered yet, which still needs its decision
+			pending.removeWhenSent = true;
+		}
+		return pending;
+	}
+
+	private established(clientId: number, env: ClientEnv) {
+		const uuid = this.takeConnectedPending(clientId)?.uuid;
 		if (uuid == null) {
 			// Only clients authorised here can connect
 			this.logger.warning(
@@ -271,10 +438,18 @@ export class VpnClients {
 		this.logger.info(
 			`connection established with client_id=${clientId} uuid=${uuid}`,
 		);
+		this.addSession(clientId, uuid);
+	}
+
+	private addSession(
+		clientId: number,
+		uuid: string,
+		{ bytesReceived = 0, bytesSent = 0 } = {},
+	) {
 		this.sessions.set(clientId, {
 			uuid,
-			bytesReceived: 0,
-			bytesSent: 0,
+			bytesReceived,
+			bytesSent,
 			ts: process.hrtime()[0],
 		});
 		this.devices.add(uuid, this.sessionKey(clientId));
