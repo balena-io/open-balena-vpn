@@ -35,7 +35,7 @@ import {
 	VPN_SERVICE_API_KEY,
 } from './config.ts';
 import { captureException } from './errors.ts';
-import { getPassthrough } from './index.ts';
+import { getPassthrough, withSpan } from './index.ts';
 
 interface DeviceStateTracker {
 	targetConnected: boolean;
@@ -66,52 +66,55 @@ export const setConnected = (() => {
 		const eventType = connected ? 'connect' : 'disconnect';
 		const uuidChunks = chunk(uuids, API_DEVICE_STATE_POST_BATCH_SIZE);
 		await Promise.allSettled(
-			uuidChunks.map(async (uuidChunk) => {
-				try {
-					const { status } = await request(
-						`${BALENA_API_INTERNAL_HOST}/services/vpn/client-${eventType}`,
-						{
-							method: 'POST',
-							headers: {
-								...getPassthrough(`Bearer ${VPN_SERVICE_API_KEY}`).headers,
-								'Content-Type': 'application/json',
+			uuidChunks.map((uuidChunk) =>
+				// Errors are captured within the span, so that they're reported with its trace id
+				withSpan(`client-${eventType}`, async () => {
+					try {
+						const { status } = await request(
+							`${BALENA_API_INTERNAL_HOST}/services/vpn/client-${eventType}`,
+							{
+								method: 'POST',
+								headers: {
+									...getPassthrough(`Bearer ${VPN_SERVICE_API_KEY}`).headers,
+									'Content-Type': 'application/json',
+								},
+								body: JSON.stringify({
+									serviceId,
+									uuids: uuidChunk,
+									connected,
+								}),
 							},
-							body: JSON.stringify({
-								serviceId,
-								uuids: uuidChunk,
-								connected,
-							}),
-						},
-					);
-					if (status !== 200) {
-						throw new Error(`Status code was '${status}', expected '200'`);
-					}
-					// Update the current state on success
-					for (const uuid of uuidChunk) {
-						const deviceState = deviceStates.get(uuid)!;
-						deviceState.currentConnected = connected;
-						if (
-							!connected &&
-							!deviceState.targetConnected &&
-							!pendingUpdates.has(uuid)
-						) {
-							// The API has been told the device is offline and nothing else is pending, so there
-							// is nothing left to track and we can drop it to avoid growing with every device seen
-							deviceStates.delete(uuid);
-						}
-						logger.debug(
-							`successfully updated state for device: uuid=${uuid} connected=${connected}`,
 						);
+						if (status !== 200) {
+							throw new Error(`Status code was '${status}', expected '200'`);
+						}
+						// Update the current state on success
+						for (const uuid of uuidChunk) {
+							const deviceState = deviceStates.get(uuid)!;
+							deviceState.currentConnected = connected;
+							if (
+								!connected &&
+								!deviceState.targetConnected &&
+								!pendingUpdates.has(uuid)
+							) {
+								// The API has been told the device is offline and nothing else is pending, so there
+								// is nothing left to track and we can drop it to avoid growing with every device seen
+								deviceStates.delete(uuid);
+							}
+							logger.debug(
+								`successfully updated state for device: uuid=${uuid} connected=${connected}`,
+							);
+						}
+						return;
+					} catch (err) {
+						captureException(err, 'device-state-update-error');
+						for (const uuid of uuidChunk) {
+							// If we failed then add the uuids back into the list of pending updates
+							pendingUpdates.add(uuid);
+						}
 					}
-					return;
-				} catch (err) {
-					captureException(err, 'device-state-update-error');
-					for (const uuid of uuidChunk) {
-						// If we failed then add the uuids back into the list of pending updates
-						pendingUpdates.add(uuid);
-					}
-				}
-			}),
+				}),
+			),
 		);
 	};
 

@@ -32,16 +32,16 @@ import fs from 'node:fs';
 chai.use(chaiAsPromised);
 const { expect } = chai;
 
-import { apiServer } from '../src/api.ts';
 import { service } from '../src/utils/service.ts';
 import { VpnManager } from '../src/utils/openvpn.ts';
+import { DeviceSessions } from '../src/utils/device-sessions.ts';
+import { getLogger } from '../src/utils/index.ts';
 import { Netmask } from '../src/utils/netmask.ts';
 
 import proxyWorker from '../src/proxy-worker.ts';
 import { VpnWorker } from '../src/vpn-worker.ts';
 import {
 	DELAY_ON_AUTH_FAIL,
-	VPN_API_PORT,
 	VPN_BASE_IP,
 	VPN_BASE_MASK,
 	VPN_BASE_PORT,
@@ -113,7 +113,6 @@ after(async () => {
 });
 
 describe('vpn worker', function () {
-	// Starting takes several seconds, as each management command waits for telnet-client's send timeout
 	this.timeout(30 * 1000);
 
 	before(async () => {
@@ -128,8 +127,23 @@ describe('vpn worker', function () {
 
 	it('should resolve true when ready', async () => {
 		instance = await service.register();
-		vpnWorker = new VpnWorker(1, instance.getId());
+		vpnWorker = new VpnWorker(
+			1,
+			instance.getId(),
+			new DeviceSessions(instance.getId(), getLogger('vpn', instance.getId())),
+		);
 		await vpnWorker.start();
+	});
+
+	it('should serve the management interface on a socket that only root can reach', async () => {
+		const dir = await fs.promises.lstat('/run/openvpn-management');
+		expect(dir.isDirectory()).to.equal(true);
+		expect(dir.uid).to.equal(0);
+		expect(dir.mode % 0o1000).to.equal(0o700);
+		const socket = await fs.promises.lstat(
+			'/run/openvpn-management/server-1.sock',
+		);
+		expect(socket.isSocket()).to.equal(true);
 	});
 
 	it('should restart openvpn when it exits', async () => {
@@ -145,13 +159,6 @@ describe('vpn worker', function () {
 describe('tunnel worker', () =>
 	it('should startup successfully', () => {
 		proxyWorker(instance.getId());
-	}));
-
-describe('api server', () =>
-	it('should startup successfully', async () => {
-		await new Promise<void>((resolve) =>
-			apiServer(instance.getId()).listen(VPN_API_PORT, resolve),
-		);
 	}));
 
 describe('VPN Events', function () {

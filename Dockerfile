@@ -27,19 +27,6 @@ RUN apt-get update \
 	&& rm -rf /var/lib/apt/lists/*
 
 ########################################################
-# Connect-Disconnect Plugin
-########################################################
-
-FROM plugin-builder AS connect-disconnect-plugin
-
-ARG CONNECT_DISCONNECT_PLUGIN_COMMIT=abac28655e5bfad7f9ac63dce9f488d74cb3066b
-
-WORKDIR /usr/src/app/connect-disconnect-script-openvpn
-RUN git clone https://github.com/balena-io-modules/connect-disconnect-script-openvpn.git . \
-	&& git checkout ${CONNECT_DISCONNECT_PLUGIN_COMMIT} \
-	&& C_INCLUDE_PATH=/usr/include/openvpn/ make plugin
-
-########################################################
 # Learn-Address Plugin
 ########################################################
 
@@ -51,39 +38,6 @@ WORKDIR /usr/src/app/learn-address-script-openvpn
 RUN git clone https://github.com/balena-io-modules/learn-address-script-openvpn.git . \
 	&& git checkout ${LEARN_ADDRESS_PLUGIN_COMMIT} \
 	&& C_INCLUDE_PATH=/usr/include/openvpn/ make plugin
-
-########################################################
-# Auth Plugin
-########################################################
-
-FROM plugin-builder AS auth-plugin
-
-ARG OAS_PLUGIN_COMMIT=c2a32ddf477497da4241e257a3c1361e5da2894d
-
-WORKDIR /usr/src/app/auth-script-openvpn
-RUN git clone https://github.com/balena-io-modules/auth-script-openvpn.git . \
-	&& git checkout ${OAS_PLUGIN_COMMIT} \
-	&& C_INCLUDE_PATH=/usr/include/openvpn/ make plugin
-
-########################################################
-# Rust Builder
-########################################################
-
-FROM rust:1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS rust-builder
-
-# The rust image uses rustup's minimal profile which does not include rustfmt
-RUN rustup component add rustfmt
-
-# Link statically and without PIE so that each of the potentially many auth processes
-# needs no dynamic loader and dirties no pages applying relocations
-ENV RUSTFLAGS="-C target-feature=+crt-static -C relocation-model=static"
-
-WORKDIR /usr/src/app
-COPY auth .
-# Run the format check and tests as part of the build so that they are checked in CI
-RUN cargo fmt --check \
-	&& cargo build --release \
-	&& cargo test --release
 
 ########################################################
 # Eget Builder
@@ -206,12 +160,9 @@ RUN sed --in-place --regexp-extended 's|(hosts:\W+)(.*)|\1openvpn \2|' /etc/nssw
 COPY package.json package-lock.json /usr/src/app/
 RUN npm ci --omit=dev && npm cache clean --force
 
-COPY --from=auth-plugin /usr/src/app/auth-script-openvpn/openvpn-plugin-auth-script.so /etc/openvpn/plugins/
 # Copy src from the builder stage (not the context) so its type check is part of the build
 COPY --from=builder /usr/src/app/src /usr/src/app/src
-COPY --from=connect-disconnect-plugin /usr/src/app/connect-disconnect-script-openvpn/openvpn-plugin-connect-disconnect-script.so /etc/openvpn/plugins/
 COPY --from=learn-address-plugin /usr/src/app/learn-address-script-openvpn/openvpn-plugin-learn-address-script.so /etc/openvpn/plugins/
-COPY --from=rust-builder /usr/src/app/target/release/auth /usr/src/app/openvpn/scripts/auth
 COPY config /usr/src/app/config
 COPY openvpn /usr/src/app/openvpn
 COPY openvpn-exporter /usr/src/app/openvpn-exporter
@@ -226,10 +177,8 @@ RUN chmod +x /usr/src/app/openvpn/scripts/learn-address.sh \
 	&& chmod 700 /var/lib/openvpn/tc-state \
 	&& chown nobody:nogroup /var/lib/openvpn/tc-state /var/log/openvpn
 
-# openvpn runs the plugins' scripts as nobody, and the plugins treat a script they can't start as an error
-RUN for script in auth client-connect-disconnect.sh learn-address.sh; do \
-		test -n "$(find -L "/etc/openvpn/scripts/${script}" -perm -o+x)" \
-		|| { echo "/etc/openvpn/scripts/${script} is not executable by others" >&2; exit 1; }; \
-	done
+# openvpn runs the plugin's script as nobody, and the plugin treats a script it can't start as an error
+RUN test -n "$(find -L /etc/openvpn/scripts/learn-address.sh -perm -o+x)" \
+	|| { echo "/etc/openvpn/scripts/learn-address.sh is not executable by others" >&2; exit 1; }
 
 ENTRYPOINT [ "/etc/s6-overlay/scripts/entry.sh" ]

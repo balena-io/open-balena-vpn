@@ -24,6 +24,8 @@ import sigtermTimeoutTests from './sigterm-timeout.ts';
 import utilsTests from './utils/index.ts';
 import telemetryTests from './telemetry.ts';
 import throttlingTests from './throttling.ts';
+import tracingTests from './tracing.ts';
+import vpnClientsTests from './vpn-clients.ts';
 import { startMockApi, stopMockApi } from './mock-api.ts';
 
 before(async () => {
@@ -57,4 +59,10 @@ describe('telemetry', () => {
 });
 describe('throttling', () => {
 	throttlingTests();
+});
+describe('tracing', () => {
+	tracingTests();
+});
+describe('vpn clients', () => {
+	vpnClientsTests();
 });

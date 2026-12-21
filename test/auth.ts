@@ -54,7 +54,10 @@ export default () => {
 
 		before(async () => {
 			authEndpoint = await mockApi
-				.forGet(/^\/services\/vpn\/auth\/[^/?]*$/)
+				// Only the valid uuids below, as the first matching rule wins and other suites mock this
+				// endpoint too. Invalid credentials would be requested at other paths, which no rule
+				// matches, so checkDeviceAuth would throw
+				.forGet(/^\/services\/vpn\/auth\/(?:0{31}|0{61})a$/)
 				.forHostname(apiHostname)
 				.thenReply(200, 'OK');
 		});

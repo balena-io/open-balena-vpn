@@ -23,7 +23,7 @@ import { BALENA_API_INTERNAL_HOST, VPN_VERBOSE_LOGS } from './config.ts';
 import type { PineClient as BalenaPineClient } from 'balena-sdk';
 
 import packageJSON from '../../package.json' with { type: 'json' };
-import { context, propagation } from '@opentelemetry/api';
+import { context, propagation, trace } from '@opentelemetry/api';
 export const VERSION = packageJSON.version;
 
 export const balenaApi = new PinejsClientFetch({
@@ -37,6 +37,19 @@ export const toggleVerbose = () => {
 	verbose = !verbose;
 	return verbose;
 };
+
+/**
+ * Runs `fn` in a new span, for work that isn't started by an instrumented http request, so that
+ * the requests it makes to the api have a trace context to pass on
+ */
+export const withSpan = <T>(name: string, fn: () => Promise<T>): Promise<T> =>
+	trace.getTracer('open-balena-vpn').startActiveSpan(name, async (span) => {
+		try {
+			return await fn();
+		} finally {
+			span.end();
+		}
+	});
 
 export const getPassthrough = (auth: string | undefined) => {
 	const headers: Record<string, string> = {};

@@ -28,7 +28,6 @@ import path from 'node:path';
 import * as timers from 'node:timers';
 import { z } from 'zod';
 import {
-	VPN_API_PORT,
 	VPN_DOWNRATE,
 	VPN_UPRATE,
 	LEARN_ADDRESS_DEBUG,
@@ -82,14 +81,6 @@ export interface VpnStatusClient {
 	bytesReceived: number;
 	bytesSent: number;
 }
-
-export const hasCommonName = <T extends object>(
-	data: undefined | (T & { common_name?: string }),
-): data is T & { common_name: string } => data?.common_name != null;
-export const hasDurationData = <T extends object>(
-	data: undefined | (T & { time_duration?: number }),
-): data is T & { time_duration: number } =>
-	typeof data?.time_duration === 'number';
 
 const VpnLogLevels = {
 	D: 'debug',
@@ -356,6 +347,8 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 					]
 				: [this.management.host, `${this.management.port}`]),
 			'--management-hold',
+			// Clients are authorised by answering their >CLIENT:CONNECT notifications
+			'--management-client-auth',
 			'--ifconfig',
 			gateway,
 			this.subnet.second,
@@ -367,11 +360,6 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 			this.subnet.mask,
 			'--push',
 			`route ${gateway}`,
-			'--plugin',
-			'/etc/openvpn/plugins/openvpn-plugin-connect-disconnect-script.so',
-			'/etc/openvpn/scripts/client-connect-disconnect.sh',
-			`${this.instanceId}`,
-			`${VPN_API_PORT}`,
 			// Only enable throttling plugin if both rates are configured
 			...(VPN_DOWNRATE && VPN_UPRATE
 				? [
@@ -385,10 +373,6 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 						...(LEARN_ADDRESS_DEBUG ? ['debug'] : []),
 					]
 				: []),
-			'--plugin',
-			'/etc/openvpn/plugins/openvpn-plugin-auth-script.so',
-			'/etc/openvpn/scripts/auth',
-			`${VPN_API_PORT}`,
 		];
 	}
 
@@ -787,6 +771,15 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 		await this.exec('log on all');
 	}
 
+	/**
+	 * Limits the ENV lines of `>CLIENT:` notifications to the ones that are needed (username,
+	 * password, byte counts and duration among them), which keeps openvpn from spending time
+	 * writing the rest
+	 */
+	public async enableClientEnvFilter() {
+		await this.exec('env-filter 2');
+	}
+
 	public async enableBytecountReporting(interval: number) {
 		await this.exec(`bytecount ${interval}`);
 	}
@@ -833,9 +826,5 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 			this.off('manager:data', onData);
 			this.off('manager:close', onClose);
 		}
-	}
-
-	public async killClient(cn: string) {
-		await this.exec(`kill ${cn}`);
 	}
 }
