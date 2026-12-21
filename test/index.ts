@@ -19,6 +19,7 @@ import 'mocha';
 import authTests from './auth.ts';
 import connectProxyTests from './connect-proxy/index.ts';
 import serviceTests from './service.ts';
+import sigtermTimeoutTests from './sigterm-timeout.ts';
 import utilsTests from './utils/index.ts';
 import throttlingTests from './throttling.ts';
 import { startMockApi, stopMockApi } from './mock-api.ts';
@@ -42,6 +43,9 @@ describe('service', () => {
 });
 describe('utils', () => {
 	utilsTests();
+});
+describe('sigterm-timeout', () => {
+	sigtermTimeoutTests();
 });
 describe('throttling', () => {
 	throttlingTests();

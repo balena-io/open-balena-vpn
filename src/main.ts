@@ -23,7 +23,7 @@ import proxyWorker from './proxy-worker.ts';
 import { VpnWorker } from './vpn-worker.ts';
 import { getLogger, toggleVerbose, VERSION } from './utils/index.ts';
 import {
-	DEFAULT_SIGTERM_TIMEOUT,
+	SIGTERM_TIMEOUT_MS,
 	TRUST_PROXY,
 	VPN_API_PORT,
 	VPN_HAPROXY_SOCKET,
@@ -68,7 +68,7 @@ const shutdown = async () => {
 	}
 	shuttingDown = true;
 	masterLogger.notice(
-		`draining ${vpnWorkers.length} openvpn instance(s) for up to ${DEFAULT_SIGTERM_TIMEOUT}ms`,
+		`draining ${vpnWorkers.length} openvpn instance(s) for up to ${SIGTERM_TIMEOUT_MS}ms`,
 	);
 	await Promise.allSettled(vpnWorkers.map((vpnWorker) => vpnWorker.drain()));
 	masterLogger.notice(`all ${vpnWorkers.length} openvpn instance(s) drained`);

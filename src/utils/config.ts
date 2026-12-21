@@ -78,8 +78,10 @@ export const LEARN_ADDRESS_LOG_DIR = optionalVar(
 	'/var/log/openvpn',
 );
 
-// milliseconds
-export const DEFAULT_SIGTERM_TIMEOUT =
+// milliseconds, how long after SIGTERM the process may take to drain before it is killed. The old
+// DEFAULT_SIGTERM_TIMEOUT (seconds) is still read when SIGTERM_TIMEOUT_MS is not set.
+export const SIGTERM_TIMEOUT_MS =
+	intVar('SIGTERM_TIMEOUT_MS', undefined) ??
 	intVar('DEFAULT_SIGTERM_TIMEOUT', 120) * SECONDS;
 // We convert the drain rate per minute to the equivalent max delay for ease of use elsewhere
 export const MAXIMUM_DRAIN_DELAY = Math.round(

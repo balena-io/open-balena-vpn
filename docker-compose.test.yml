@@ -32,7 +32,7 @@ services:
       - VPN_FORWARD_PROXY_PORT=3128
       - BALENA_API_HOST=api.balena.example
       - BALENA_API_INTERNAL_HOST=api.balena.local
-      - DEFAULT_SIGTERM_TIMEOUT=120
+      - SIGTERM_TIMEOUT_MS=120000
       - DEFAULT_VERBOSE_LOGS=true
       - BLUEBIRD_DEBUG=1
       - LEARN_ADDRESS_DEBUG=true
