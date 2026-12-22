@@ -19,8 +19,34 @@ import 'mocha';
 import { expect } from 'chai';
 import type { MockedEndpoint } from 'mockttp';
 
-import { checkDeviceAuth } from '../src/utils/auth.ts';
+import {
+	authFailureMessage,
+	checkDeviceAuth,
+	INVALID_PASSWORD,
+	INVALID_USERNAME,
+} from '../src/utils/auth.ts';
 import { apiHostname, mockApi } from './mock-api.ts';
+
+const invalidCredentials: Record<
+	string,
+	[string, string, typeof INVALID_USERNAME | typeof INVALID_PASSWORD]
+> = {
+	'an uppercase username': ['A'.repeat(32), 'key', INVALID_USERNAME],
+	'a username that is too short': ['0'.repeat(31), 'key', INVALID_USERNAME],
+	'a username between the uuid lengths': [
+		'0'.repeat(33),
+		'key',
+		INVALID_USERNAME,
+	],
+	'a username with a slash': [`${'0'.repeat(31)}/`, 'key', INVALID_USERNAME],
+	'a username with dots': ['..', 'key', INVALID_USERNAME],
+	'a username with a query': [`${'0'.repeat(31)}?`, 'key', INVALID_USERNAME],
+	'a username with a percent': [`${'0'.repeat(30)}%2`, 'key', INVALID_USERNAME],
+	'an invalid username and password': ['..', '', INVALID_USERNAME],
+	'an empty password': ['0'.repeat(32), '', INVALID_PASSWORD],
+	'a password with a space': ['0'.repeat(32), 'k y', INVALID_PASSWORD],
+	'a password not valid in a header': ['0'.repeat(32), 'k€y', INVALID_PASSWORD],
+};
 
 export default () => {
 	describe('checkDeviceAuth', () => {
@@ -46,6 +72,38 @@ export default () => {
 				`/services/vpn/auth/${shortUuid}`,
 				`/services/vpn/auth/${longUuid}`,
 			]);
+		});
+
+		for (const [name, [username, password, result]] of Object.entries(
+			invalidCredentials,
+		)) {
+			it(`should reject ${name} without asking the API`, async () => {
+				const before = (await authEndpoint.getSeenRequests()).length;
+				expect(await checkDeviceAuth(username, password)).to.equal(result);
+				expect(await authEndpoint.getSeenRequests()).to.have.lengthOf(before);
+			});
+		}
+	});
+
+	describe('authFailureMessage', () => {
+		const uuid = '0'.repeat(32);
+
+		it('should not log an invalid username', () => {
+			expect(authFailureMessage(INVALID_USERNAME, '../x')).to.equal(
+				'AUTH FAIL: Invalid username.',
+			);
+		});
+
+		it('should log the uuid for an invalid password', () => {
+			expect(authFailureMessage(INVALID_PASSWORD, uuid)).to.equal(
+				`AUTH FAIL: Invalid API key for ${uuid}`,
+			);
+		});
+
+		it('should log the uuid when the API denies it', () => {
+			expect(authFailureMessage(401, uuid)).to.equal(
+				`AUTH FAIL: API Authentication failed for ${uuid}`,
+			);
 		});
 	});
 };

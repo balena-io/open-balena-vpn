@@ -16,10 +16,44 @@
 */
 
 import memoize from 'memoizee';
+import { z } from 'zod';
 
 import { getPassthrough } from './index.ts';
 import { BALENA_API_INTERNAL_HOST, VPN_AUTH_CACHE_TIMEOUT } from './config.ts';
 import { pooledRequest } from './request.ts';
+
+// The username and password come from the client.
+// The username is a device uuid, as used in the API url path, so it must be exactly that format
+// (32 or 62 lowercase hex characters, as the API enforces)
+const deviceUuid = z.compile(
+	z.string().regex(/^[a-f0-9]{32}(?:[a-f0-9]{30})?$/),
+);
+// The password is sent as a bearer token, so it must be valid in a header
+const apiKey = z.compile(z.string().regex(/^[\x21-\x7e]+$/));
+
+/** Returned by `checkDeviceAuth` for a username that isn't a valid device uuid */
+export const INVALID_USERNAME = 'invalid-username';
+/** Returned by `checkDeviceAuth` for a valid device uuid with a password that isn't a valid api key */
+export const INVALID_PASSWORD = 'invalid-password';
+
+export type DeviceAuthResult =
+	number | typeof INVALID_USERNAME | typeof INVALID_PASSWORD;
+
+/** The log message for a `checkDeviceAuth` result other than 200 */
+export const authFailureMessage = (
+	result: DeviceAuthResult,
+	username: string | undefined,
+) => {
+	switch (result) {
+		case INVALID_USERNAME:
+			// Don't log the username as it isn't a valid uuid and comes from the client
+			return 'AUTH FAIL: Invalid username.';
+		case INVALID_PASSWORD:
+			return `AUTH FAIL: Invalid API key for ${username}`;
+		default:
+			return `AUTH FAIL: API Authentication failed for ${username}`;
+	}
+};
 
 class ExpectedAuthError extends Error {
 	public statusCode: number;
@@ -32,7 +66,7 @@ class ExpectedAuthError extends Error {
 const $checkDeviceAuth = memoize(
 	async (username: string, password: string) => {
 		const { status: statusCode } = await pooledRequest(
-			`${BALENA_API_INTERNAL_HOST}/services/vpn/auth/${username}`,
+			`${BALENA_API_INTERNAL_HOST}/services/vpn/auth/${encodeURIComponent(username)}`,
 			getPassthrough(`Bearer ${password}`),
 		);
 		if ([200, 401, 403].includes(statusCode)) {
@@ -55,9 +89,19 @@ const $checkDeviceAuth = memoize(
 
 /**
  * Checks a device's credentials with the API, caching the result, and resolves with the API's
- * status code (200 when authorised). Rejects if the API couldn't be asked.
+ * status code (200 when authorised), or `INVALID_USERNAME`/`INVALID_PASSWORD` without asking the
+ * API when they aren't a valid device uuid and api key. Rejects if the API couldn't be asked.
  */
-export const checkDeviceAuth = async (username: string, password: string) => {
+export const checkDeviceAuth = async (
+	username: string,
+	password: string,
+): Promise<DeviceAuthResult> => {
+	if (!deviceUuid.safeParse(username).success) {
+		return INVALID_USERNAME;
+	}
+	if (!apiKey.safeParse(password).success) {
+		return INVALID_PASSWORD;
+	}
 	try {
 		return await $checkDeviceAuth(username, password);
 	} catch (err) {

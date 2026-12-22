@@ -40,6 +40,7 @@ import { Netmask } from '../src/utils/netmask.ts';
 import proxyWorker from '../src/proxy-worker.ts';
 import { VpnWorker } from '../src/vpn-worker.ts';
 import {
+	DELAY_ON_AUTH_FAIL,
 	VPN_API_PORT,
 	VPN_BASE_IP,
 	VPN_BASE_MASK,
@@ -55,6 +56,12 @@ const caCertPath = optionalVar('CA_CERT_PATH', '/etc/openvpn/ca.crt');
 
 let instance: typeof service;
 let vpnWorker: VpnWorker;
+
+// VPN usernames are device uuids, which the api requires to be 32 (or 62) lowercase hex characters
+const user2 = '00000000000000000000000000000002';
+const user3 = '00000000000000000000000000000003';
+const user4 = '00000000000000000000000000000004';
+const user5 = '00000000000000000000000000000005';
 
 const vpnDefaultOpts = [
 	'--client',
@@ -169,7 +176,7 @@ describe('VPN Events', function () {
 			.forPost(`/services/vpn/client-${name}`)
 			.forHostname(apiHostname)
 			.matching(async (req) =>
-				/"uuids":.*"user2"/.test((await req.body.getText()) ?? ''),
+				/"uuids":.*"0{31}2"/.test((await req.body.getText()) ?? ''),
 			)
 			.once()
 			.thenCallback(async (req) => {
@@ -183,7 +190,7 @@ describe('VPN Events', function () {
 
 	before(async () => {
 		await mockApi
-			.forGet('/services/vpn/auth/user2')
+			.forGet(`/services/vpn/auth/${user2}`)
 			.forHostname(apiHostname)
 			.once()
 			.thenCallback(checkTraceParentReturningBody('OK'));
@@ -191,14 +198,14 @@ describe('VPN Events', function () {
 
 	function verifyEvent(body: Record<string, unknown>) {
 		expect(body).to.have.property('serviceId').that.equals(instance.getId());
-		expect(body).to.have.property('uuids').that.deep.equals(['user2']);
+		expect(body).to.have.property('uuids').that.deep.equals([user2]);
 		expect(body).to.not.have.property('real_address');
 		expect(body).to.not.have.property('virtual_address');
 	}
 
 	it('should send a client-connect event', async function () {
 		this.client = vpnClient.create(vpnDefaultOpts);
-		this.client.authenticate('user2', 'pass');
+		this.client.authenticate(user2, 'pass');
 		const getEvent = await prepareEvent('connect');
 		await this.client.connect();
 		verifyEvent(await getEvent());
@@ -216,23 +223,49 @@ describe('More than one client', function () {
 
 	before(async () => {
 		await mockApi
-			.forGet(/\/services\/vpn\/auth\/user[23]/)
+			.forGet(/\/services\/vpn\/auth\/0{31}[23]$/)
 			.forHostname(apiHostname)
 			.twice()
 			.thenReply(200, 'OK');
 	});
 	it('should connect two clients', async function () {
 		this.client = vpnClient.create(vpnDefaultOpts);
-		this.client.authenticate('user2', 'pass');
+		this.client.authenticate(user2, 'pass');
 
 		this.anotherClient = vpnClient.create(vpnDefaultOpts);
-		this.anotherClient.authenticate('user3', 'pass');
+		this.anotherClient.authenticate(user3, 'pass');
 		await this.client.connect();
 		return this.anotherClient.connect();
 	});
 	it('should disconnect two clients', async function () {
 		await this.client.disconnect();
 		return this.anotherClient.disconnect();
+	});
+});
+
+describe('Invalid username', function () {
+	this.timeout(DELAY_ON_AUTH_FAIL + 30 * 1000);
+
+	it('should reject a username that is not a device uuid', async function () {
+		const scope = await mockApi
+			.forGet(/\/services\/vpn\/auth\/not-a-uuid/)
+			.forHostname(apiHostname)
+			.thenReply(200, 'OK');
+		const client = vpnClient.create(vpnDefaultOpts);
+		client.authenticate('not-a-uuid', 'pass');
+		let output = '';
+		client.on('data', (data: Buffer) => {
+			output += data.toString();
+		});
+		let err;
+		try {
+			await client.connect();
+		} catch (e) {
+			err = e;
+		}
+		expect(err).to.not.equal(undefined);
+		expect(output).to.include('AUTH_FAILED');
+		expect(await scope.getSeenRequests()).to.have.lengthOf(0);
 	});
 });
 
@@ -294,7 +327,7 @@ describe('VPN proxy', function () {
 		// `{ uuids: [...] }` body that never contains that text, so it never matched
 		// there either - dropped rather than ported as dead weight.
 		await mockApi
-			.forGet(/\/services\/vpn\/auth\/user[345]/)
+			.forGet(/\/services\/vpn\/auth\/0{31}[345]$/)
 			.forHostname(apiHostname)
 			.once()
 			.thenCallback(checkTraceParentReturningBody('OK'));
@@ -341,7 +374,7 @@ describe('VPN proxy', function () {
 		});
 
 		it('should allow port 8080 without authentication (.balena)', async () => {
-			await vpnTest({ user: 'user3', pass: 'pass' }, async () => {
+			await vpnTest({ user: user3, pass: 'pass' }, async () => {
 				const response = await tunnelRequest(
 					'http://deadbeef1.balena:8080/test',
 				);
@@ -353,7 +386,7 @@ describe('VPN proxy', function () {
 		});
 
 		it('should allow port 8080 without authentication (.resin)', async () => {
-			await vpnTest({ user: 'user3', pass: 'pass' }, async () => {
+			await vpnTest({ user: user3, pass: 'pass' }, async () => {
 				const response = await tunnelRequest(
 					'http://deadbeef1.resin:8080/test',
 				);
@@ -420,7 +453,7 @@ describe('VPN proxy', function () {
 				});
 
 			await vpnTest(
-				{ user: 'user3', pass: 'pass' },
+				{ user: user3, pass: 'pass' },
 				() =>
 					expect(tunnelRequest('http://c0ffeec0ffeec0ffee.balena:8080/test')).to
 						.eventually.be.rejected,
@@ -443,7 +476,7 @@ describe('VPN proxy', function () {
 				});
 
 			await vpnTest(
-				{ user: 'user3', pass: 'pass' },
+				{ user: user3, pass: 'pass' },
 				() =>
 					expect(
 						tunnelRequest('http://c0ffeec0ffeec0ffee.balena:8080/test', {
@@ -491,7 +524,7 @@ describe('VPN proxy', function () {
 				.thenCallback(checkTraceParentReturningBody({ d: [] }));
 
 			await vpnTest(
-				{ user: 'user4', pass: 'pass' },
+				{ user: user4, pass: 'pass' },
 				() =>
 					expect(tunnelRequest('http://deadbeef2.balena:8080/test')).to
 						.eventually.be.rejected,
@@ -518,7 +551,7 @@ describe('VPN proxy', function () {
 					}),
 				);
 
-			await vpnTest({ user: 'user5', pass: 'pass' }, async () => {
+			await vpnTest({ user: user5, pass: 'pass' }, async () => {
 				const response = await tunnelRequest(
 					'http://deadbeef2.balena:8080/test',
 					{ proxy: 'http://BALENA_api:test_api_key@localhost:3128' },

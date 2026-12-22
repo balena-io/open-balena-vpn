@@ -21,7 +21,7 @@ import express from 'express';
 import morgan from 'morgan';
 
 import { getLogger } from './utils/index.ts';
-import { checkDeviceAuth } from './utils/auth.ts';
+import { authFailureMessage, checkDeviceAuth } from './utils/auth.ts';
 import { DELAY_ON_AUTH_FAIL, TRUST_PROXY } from './utils/config.ts';
 import { captureException, Sentry } from './utils/errors.ts';
 import { hasDurationData, hasCommonName } from './utils/openvpn.ts';
@@ -101,9 +101,7 @@ export const apiFactory = (serviceId: number) => {
 			if (statusCode === 200) {
 				return res.send('OK');
 			} else {
-				logger.info(
-					`AUTH FAIL: API Authentication failed for ${req.body.username}`,
-				);
+				logger.info(authFailureMessage(statusCode, req.body.username));
 				metrics.inc(Metrics.AuthFailures);
 				await setTimeout(DELAY_ON_AUTH_FAIL);
 				return res.status(401).end();
