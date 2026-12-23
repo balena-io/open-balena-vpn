@@ -39,11 +39,15 @@ userlist metrics
 frontend http-80
 	mode http
 	bind ipv4@:80
-	bind ipv4@:81 accept-proxy
+	bind ipv4@:81 accept-proxy name lb-health-check
 	# Node decides whether the service is healthy (/ping) and ready for new clients (/ready), as it
 	# knows when the openvpn instances are being drained on purpose: then every vpn-workers server is
 	# in drain mode, which nbsrv() can't tell apart from them all being down
 	acl is-health-check path /ping /ready
+	# :81 is for health checks from a load balancer, which has always used /ping to stop sending new
+	# clients here while draining, so it gets /ready's answer. Matched by bind name, as dst_port is
+	# the one in the PROXY header
+	http-request set-path /ready if { so_name lb-health-check } { path /ping }
 {{- if ne (getenv "MONITOR_SECRET_TOKEN") "" }}
 	acl is-haproxy-metrics path /metrics/haproxy
 	acl is-node-metrics path /metrics/node
