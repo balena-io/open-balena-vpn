@@ -68,6 +68,8 @@ backend vpn-health
 	mode http
 	# Fail straight away if Node isn't listening, rather than retrying past the probes' timeout
 	retries 0
+	# With no retries, also never reuse idle connections to Node, which Node may be closing just then
+	http-reuse never
 	server vpn0 127.0.0.1:8080
 {{- if ne (getenv "MONITOR_SECRET_TOKEN") "" }}
 
