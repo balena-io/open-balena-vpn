@@ -31,7 +31,11 @@ import {
 	VPN_SERVICE_ADDRESS,
 } from './utils/config.ts';
 import { HAProxy } from './utils/haproxy.ts';
-import { pingHandler, readyHandler } from './utils/health.ts';
+import {
+	pingHandler,
+	readyHandler,
+	shareServerStates,
+} from './utils/health.ts';
 
 import {
 	describeMetrics,
@@ -44,6 +48,8 @@ const masterLogger = getLogger('master');
 
 // Below the liveness probe's 3s curl timeout, so that it gets the reason
 const HEALTH_CHECK_TIMEOUT = 2000;
+// How long health checks reuse haproxy's answer, so that their request rate doesn't set its query rate
+const HEALTH_CHECK_MAX_AGE = 1000;
 
 describeMetrics();
 
@@ -115,7 +121,10 @@ try {
 	const healthHandlerOptions = {
 		isDraining: () => shuttingDown,
 		workers: vpnWorkers,
-		haproxy: new HAProxy(VPN_HAPROXY_SOCKET),
+		haproxy: shareServerStates(new HAProxy(VPN_HAPROXY_SOCKET), {
+			maxAge: HEALTH_CHECK_MAX_AGE,
+			timeout: HEALTH_CHECK_TIMEOUT,
+		}),
 		logger: serviceLogger,
 		timeout: HEALTH_CHECK_TIMEOUT,
 	};

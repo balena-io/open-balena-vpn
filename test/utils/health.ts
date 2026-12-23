@@ -19,6 +19,7 @@ import { expect } from 'chai';
 import express from 'express';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
+import { setTimeout } from 'node:timers/promises';
 import 'mocha';
 import { Agent } from 'undici';
 
@@ -29,6 +30,7 @@ import {
 	type HealthCheckedWorker,
 	pingHandler,
 	readyHandler,
+	shareServerStates,
 } from '../../src/utils/health.ts';
 
 // srv_admin_state of a server that is `disabled` in the config (SRV_ADMF_CMAINT) for each state
@@ -149,6 +151,161 @@ export default () => {
 			}
 			expect(err).to.be.instanceOf(Error);
 			expect(err.message).to.equal('connect ENOENT /run/haproxy.sock');
+		});
+	});
+
+	describe('shareServerStates()', () => {
+		type ServerStates = Map<string, Record<string, string>>;
+
+		/** A stand-in for haproxy whose queries stay pending until settled by hand */
+		const pendingHAProxy = () => {
+			const queries: Array<{
+				backend: string;
+				signal: AbortSignal | undefined;
+				resolve: (states: ServerStates) => void;
+				reject: (err: Error) => void;
+			}> = [];
+			const haproxy: Pick<HAProxy, 'getServerStates'> = {
+				getServerStates: (backend, signal) =>
+					new Promise((resolve, reject) => {
+						queries.push({ backend, signal, resolve, reject });
+						signal?.addEventListener('abort', () => {
+							reject(signal.reason as Error);
+						});
+					}),
+			};
+			return { haproxy, queries };
+		};
+
+		it('should share one query between concurrent calls', async () => {
+			const { haproxy, queries } = pendingHAProxy();
+			const shared = shareServerStates(haproxy, {
+				maxAge: 1000,
+				timeout: 1000,
+			});
+			const first = shared.getServerStates('vpn-workers');
+			const second = shared.getServerStates('vpn-workers');
+			expect(queries).to.have.length(1);
+			const states: ServerStates = new Map();
+			queries[0].resolve(states);
+			expect(await first).to.equal(states);
+			expect(await second).to.equal(states);
+		});
+
+		it('should reuse a result until maxAge after it settled, then query again', async () => {
+			const { haproxy, queries } = pendingHAProxy();
+			const shared = shareServerStates(haproxy, { maxAge: 50, timeout: 1000 });
+			const first = shared.getServerStates('vpn-workers');
+			// Settling late shows that maxAge counts from when the query settled, not started
+			await setTimeout(60);
+			const states: ServerStates = new Map();
+			queries[0].resolve(states);
+			expect(await first).to.equal(states);
+			expect(await shared.getServerStates('vpn-workers')).to.equal(states);
+			expect(queries).to.have.length(1);
+			await setTimeout(60);
+			const third = shared.getServerStates('vpn-workers');
+			expect(queries).to.have.length(2);
+			const newStates: ServerStates = new Map();
+			queries[1].resolve(newStates);
+			expect(await third).to.equal(newStates);
+		});
+
+		it('should reuse a failure until maxAge after it settled', async () => {
+			const { haproxy, queries } = pendingHAProxy();
+			const shared = shareServerStates(haproxy, {
+				maxAge: 1000,
+				timeout: 1000,
+			});
+			const first = shared.getServerStates('vpn-workers');
+			queries[0].reject(new Error('connect ENOENT /run/haproxy.sock'));
+			for (const result of [first, shared.getServerStates('vpn-workers')]) {
+				let err;
+				try {
+					await result;
+				} catch (e) {
+					err = e;
+				}
+				expect(err).to.have.property(
+					'message',
+					'connect ENOENT /run/haproxy.sock',
+				);
+			}
+			expect(queries).to.have.length(1);
+		});
+
+		it('should query each backend separately', async () => {
+			const { haproxy, queries } = pendingHAProxy();
+			const shared = shareServerStates(haproxy, {
+				maxAge: 1000,
+				timeout: 1000,
+			});
+			const results = [
+				shared.getServerStates('vpn-workers'),
+				shared.getServerStates('other'),
+			];
+			expect(queries.map(({ backend }) => backend)).to.deep.equal([
+				'vpn-workers',
+				'other',
+			]);
+			queries[0].resolve(new Map());
+			queries[1].resolve(new Map());
+			await Promise.all(results);
+		});
+
+		it('should give the shared query its own timeout', async () => {
+			const { haproxy, queries } = pendingHAProxy();
+			const shared = shareServerStates(haproxy, { maxAge: 1000, timeout: 20 });
+			let err;
+			try {
+				await shared.getServerStates('vpn-workers');
+			} catch (e) {
+				err = e;
+			}
+			expect(queries[0].signal?.aborted).to.equal(true);
+			expect(err).to.have.property('name', 'TimeoutError');
+		});
+
+		it("should stop waiting when a caller's signal aborts, without affecting the others", async () => {
+			const { haproxy, queries } = pendingHAProxy();
+			const shared = shareServerStates(haproxy, {
+				maxAge: 1000,
+				timeout: 1000,
+			});
+			const controller = new AbortController();
+			const aborted = shared.getServerStates('vpn-workers', controller.signal);
+			const other = shared.getServerStates('vpn-workers');
+			controller.abort(new Error('gave up'));
+			let err;
+			try {
+				await aborted;
+			} catch (e) {
+				err = e;
+			}
+			expect(err).to.have.property('message', 'gave up');
+			expect(queries[0].signal?.aborted).to.equal(false);
+			const states: ServerStates = new Map();
+			queries[0].resolve(states);
+			expect(await other).to.equal(states);
+		});
+
+		it('should reject straight away for a signal that has already aborted', async () => {
+			const { haproxy, queries } = pendingHAProxy();
+			const shared = shareServerStates(haproxy, {
+				maxAge: 1000,
+				timeout: 1000,
+			});
+			let err;
+			try {
+				await shared.getServerStates(
+					'vpn-workers',
+					AbortSignal.abort(new Error('already gave up')),
+				);
+			} catch (e) {
+				err = e;
+			}
+			expect(err).to.have.property('message', 'already gave up');
+			queries[0].resolve(new Map());
 		});
 	});
 

@@ -26,6 +26,80 @@ export interface HealthCheckedWorker {
 	readonly haproxyServer: string;
 }
 
+/** Resolves or rejects like `promise`, but rejects with `signal`'s reason as soon as it aborts */
+const untilAborted = <T>(
+	promise: Promise<T>,
+	signal: AbortSignal | undefined,
+): Promise<T> => {
+	if (signal == null) {
+		return promise;
+	}
+	return new Promise((resolve, reject) => {
+		if (signal.aborted) {
+			reject(signal.reason as Error);
+			return;
+		}
+		const onAbort = () => {
+			reject(signal.reason as Error);
+		};
+		signal.addEventListener('abort', onAbort, { once: true });
+		promise.then(
+			(value) => {
+				signal.removeEventListener('abort', onAbort);
+				resolve(value);
+			},
+			(err: Error) => {
+				signal.removeEventListener('abort', onAbort);
+				reject(err);
+			},
+		);
+	});
+};
+
+interface SharedQuery {
+	result: Promise<Map<string, Record<string, string>>>;
+	/** When `result` settled, from performance.now() */
+	settledAt?: number;
+}
+
+/**
+ * Wraps `haproxy` so that getServerStates() calls for a backend share one query while it's running
+ * and for `maxAge` ms after it settles, whether it resolved or rejected. `/ping` and `/ready` need no
+ * auth, so this keeps however often they're requested from setting how often Node connects to
+ * haproxy's admin socket. The shared query gets its own `timeout`, in ms, while each caller stops
+ * waiting as soon as its own signal aborts.
+ */
+export const shareServerStates = (
+	haproxy: Pick<HAProxy, 'getServerStates'>,
+	{ maxAge, timeout }: { maxAge: number; timeout: number },
+): Pick<HAProxy, 'getServerStates'> => {
+	const queries = new Map<string, SharedQuery>();
+	return {
+		getServerStates: (backend, signal) => {
+			let query = queries.get(backend);
+			if (
+				query == null ||
+				(query.settledAt != null &&
+					performance.now() - query.settledAt >= maxAge)
+			) {
+				const newQuery: SharedQuery = {
+					result: haproxy.getServerStates(
+						backend,
+						AbortSignal.timeout(timeout),
+					),
+				};
+				const settle = () => {
+					newQuery.settledAt = performance.now();
+				};
+				newQuery.result.then(settle, settle);
+				queries.set(backend, newQuery);
+				query = newQuery;
+			}
+			return untilAborted(query.result, signal);
+		},
+	};
+};
+
 /**
  * Resolves with the reason the service is unhealthy, or undefined if it's healthy, for `/ping`.
  *
