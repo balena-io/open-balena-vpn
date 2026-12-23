@@ -26,9 +26,12 @@ import {
 	DEFAULT_SIGTERM_TIMEOUT,
 	TRUST_PROXY,
 	VPN_API_PORT,
+	VPN_HAPROXY_SOCKET,
 	VPN_INSTANCE_COUNT,
 	VPN_SERVICE_ADDRESS,
 } from './utils/config.ts';
+import { HAProxy } from './utils/haproxy.ts';
+import { pingHandler } from './utils/health.ts';
 
 import {
 	describeMetrics,
@@ -38,6 +41,9 @@ import {
 import { service } from './utils/service.ts';
 
 const masterLogger = getLogger('master');
+
+// Below the liveness probe's 3s curl timeout, so that it gets the reason
+const HEALTH_CHECK_TIMEOUT = 2000;
 
 describeMetrics();
 
@@ -104,7 +110,17 @@ try {
 	const app = express();
 	app.set('trust proxy', TRUST_PROXY);
 	app.disable('x-powered-by');
-	app.get('/ping', (_req, res) => res.send('OK'));
+	// haproxy forwards its own `/ping` here, which is what the liveness probe and docker-hc check
+	app.get(
+		'/ping',
+		pingHandler({
+			isDraining: () => shuttingDown,
+			workers: vpnWorkers,
+			haproxy: new HAProxy(VPN_HAPROXY_SOCKET),
+			logger: serviceLogger,
+			timeout: HEALTH_CHECK_TIMEOUT,
+		}),
+	);
 
 	// Still named for the cluster it used to aggregate, as haproxy and the scrapers use this path
 	app

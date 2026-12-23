@@ -32,6 +32,13 @@ const STATE_CHECK_INTERVAL = 50;
 // config even once they're ready.
 const NOT_READY_ADMIN_FLAGS = 0x3b;
 
+/** Whether a server's `show servers state` fields say it can get traffic, i.e. isn't in maintenance or drain mode */
+export const isServerReady = (state: Record<string, string>) =>
+	// A missing or malformed srv_admin_state parses to NaN, and NaN & flags is 0, so check it's a number
+	/^\d+$/.test(state.srv_admin_state ?? '') &&
+	// eslint-disable-next-line no-bitwise -- srv_admin_state is a set of flags
+	(parseInt(state.srv_admin_state, 10) & NOT_READY_ADMIN_FLAGS) === 0;
+
 export class HAProxy {
 	private readonly connectOpts: net.NetConnectOpts;
 
@@ -76,6 +83,39 @@ export class HAProxy {
 	}
 
 	/**
+	 * Resolves with the fields of `show servers state` for each server of `backend`, by server name.
+	 * Rejects if haproxy doesn't list the backend's servers at all, which it signals with an error
+	 * message instead of the table, e.g. for an unknown backend.
+	 */
+	public async getServerStates(
+		backend: string,
+		signal?: AbortSignal,
+	): Promise<Map<string, Record<string, string>>> {
+		const response = await this.send([`show servers state ${backend}`], signal);
+		const lines = response.split('\n');
+		// The first line is the format version, then a `# <field names>` header, which haproxy prints
+		// for any backend that exists, even without servers
+		const header = lines.find((line) => line.startsWith('# '));
+		if (header == null) {
+			throw new Error(
+				`haproxy didn't list the servers of backend ${backend} (haproxy said: ${JSON.stringify(response.trim())})`,
+			);
+		}
+		const fieldNames = header.slice(2).split(' ');
+		const states = new Map<string, Record<string, string>>();
+		for (const line of lines) {
+			const values = line.split(' ');
+			const state = Object.fromEntries(
+				fieldNames.map((fieldName, i) => [fieldName, values[i]]),
+			);
+			if (state.be_name === backend && state.srv_name != null) {
+				states.set(state.srv_name, state);
+			}
+		}
+		return states;
+	}
+
+	/**
 	 * Resolves with the fields of `show servers state` for the server named `<backend>/<server>`, or
 	 * undefined if haproxy doesn't list it. Rejects if haproxy doesn't list the backend's servers at
 	 * all, which it signals with an error message instead of the table, e.g. for an unknown backend.
@@ -88,26 +128,7 @@ export class HAProxy {
 		if (server == null) {
 			throw new Error(`'${name}' isn't a <backend>/<server> name`);
 		}
-		const response = await this.send([`show servers state ${backend}`], signal);
-		const lines = response.split('\n');
-		// The first line is the format version, then a `# <field names>` header, which haproxy prints
-		// for any backend that exists, even without servers
-		const header = lines.find((line) => line.startsWith('# '));
-		if (header == null) {
-			throw new Error(
-				`haproxy didn't list the servers of backend ${backend} (haproxy said: ${JSON.stringify(response.trim())})`,
-			);
-		}
-		const fieldNames = header.slice(2).split(' ');
-		for (const line of lines) {
-			const values = line.split(' ');
-			const state = Object.fromEntries(
-				fieldNames.map((fieldName, i) => [fieldName, values[i]]),
-			);
-			if (state.be_name === backend && state.srv_name === server) {
-				return state;
-			}
-		}
+		return (await this.getServerStates(backend, signal)).get(server);
 	}
 
 	/**
@@ -144,10 +165,7 @@ export class HAProxy {
 			if (
 				state?.srv_addr === host &&
 				state.srv_port === `${port}` &&
-				// A missing or malformed srv_admin_state parses to NaN, and NaN & flags is 0, so check it's a number
-				/^\d+$/.test(state.srv_admin_state ?? '') &&
-				// eslint-disable-next-line no-bitwise -- srv_admin_state is a set of flags
-				(parseInt(state.srv_admin_state, 10) & NOT_READY_ADMIN_FLAGS) === 0
+				isServerReady(state)
 			) {
 				return;
 			}

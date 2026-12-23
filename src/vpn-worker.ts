@@ -80,12 +80,14 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 	private readonly logger: winston.Logger;
 	private readonly vpnPort: number;
 	private readonly management: ManagementAddress;
-	private readonly haproxyServer: string;
+	/** This instance's haproxy server, as `<backend>/<server>` */
+	public readonly haproxyServer: string;
 	private readonly clientCache = new Map<number, ClientEntry>();
 	// openvpn is not started with --management-client-auth so it never sends >CLIENT:DISCONNECT, which
 	// means we have to work out ourselves when a client is gone in order to remove it from the cache
 	private readonly clientIdsByUuid = new Map<string, number>();
 	private vpn: VpnManager | undefined;
+	private running = false;
 	private stopping = false;
 	private draining: Promise<void> | undefined;
 	private registering: Promise<boolean> | undefined;
@@ -127,6 +129,11 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 		});
 		void this.run();
 		await started;
+	}
+
+	/** Whether openvpn has started and been registered with haproxy, and hasn't exited since */
+	public isReady() {
+		return this.running;
 	}
 
 	public pid() {
@@ -198,6 +205,7 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 					await Promise.allSettled([starting]);
 				} else {
 					if (await starting) {
+						this.running = true;
 						this.emit('started');
 					}
 					logExit(await exited);
@@ -207,6 +215,7 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 			}
 			// Ignore anything more from this openvpn, and make sure it's gone in case it failed to start
 			// but is still running
+			this.running = false;
 			vpn.removeAllListeners();
 			vpn.disconnect();
 			vpn.stop();
