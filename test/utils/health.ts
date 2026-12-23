@@ -490,5 +490,55 @@ export default () => {
 				/^warning: unhealthy: failed to check haproxy: /,
 			);
 		});
+
+		it('should treat a check as draining if draining started while it queried haproxy', async () => {
+			haproxy = {
+				getServerStates: async (backend, signal) => {
+					// SIGTERM arrives and puts every server into drain mode mid-query
+					draining = true;
+					return await fakeHAProxy({ vpn1: 'drain' }).getServerStates(
+						backend,
+						signal,
+					);
+				},
+			};
+			const res = await fetch(url, { dispatcher });
+			expect(res.status).to.equal(200);
+			expect(await res.text()).to.equal('OK');
+			draining = false;
+			const readyRes = await fetch(readyUrl, { dispatcher });
+			expect(readyRes.status).to.equal(503);
+			expect(await readyRes.text()).to.equal('draining');
+			expect(logs).to.deep.equal(['notice: not ready: draining']);
+		});
+
+		it('should ignore changes from a check that finished after a later one', async () => {
+			let finishSlowCheck!: () => void;
+			const slowCheckStarted = new Promise<void>((resolve) => {
+				haproxy = {
+					getServerStates: (backend, signal) => {
+						// The first check gets the earlier state, but only once a later check has finished
+						haproxy = fakeHAProxy({ vpn1: 'ready' });
+						resolve();
+						return new Promise((resolveStates) => {
+							finishSlowCheck = () => {
+								resolveStates(
+									fakeHAProxy({ vpn1: 'drain' }).getServerStates(
+										backend,
+										signal,
+									),
+								);
+							};
+						});
+					},
+				};
+			});
+			const slow = fetch(url, { dispatcher });
+			await slowCheckStarted;
+			expect((await fetch(url, { dispatcher })).status).to.equal(200);
+			finishSlowCheck();
+			expect((await slow).status).to.equal(503);
+			expect(logs).to.deep.equal([]);
+		});
 	});
 };

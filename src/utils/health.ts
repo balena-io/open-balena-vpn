@@ -186,7 +186,10 @@ const healthHandler = (
 	{ isDraining, workers, haproxy, timeout }: HealthHandlerOptions,
 ): RequestHandler => {
 	let lastProblem: string | undefined;
+	let lastStarted = 0;
+	let lastReported = 0;
 	return async (_req, res) => {
+		const id = ++lastStarted;
 		let problem;
 		let detail = '';
 		try {
@@ -200,9 +203,19 @@ const healthHandler = (
 			problem = 'failed to check haproxy';
 			detail = `: ${err.message}`;
 		}
-		if (problem !== lastProblem) {
-			lastProblem = problem;
-			onChange(problem, detail);
+		if (problem != null && isDraining()) {
+			// Draining may have started while haproxy was queried, putting its servers into drain mode
+			problem = await check({ draining: true, workers, haproxy });
+			detail = '';
+		}
+		// Only report changes from checks that started after the last one reported, as overlapping
+		// checks can finish out of order
+		if (id > lastReported) {
+			lastReported = id;
+			if (problem !== lastProblem) {
+				lastProblem = problem;
+				onChange(problem, detail);
+			}
 		}
 		if (problem == null) {
 			res.send('OK');
