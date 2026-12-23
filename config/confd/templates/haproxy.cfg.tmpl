@@ -40,10 +40,10 @@ frontend http-80
 	mode http
 	bind ipv4@:80
 	bind ipv4@:81 accept-proxy
-	# Node decides whether the service is healthy, as it knows when the openvpn instances are being
-	# drained on purpose: then every vpn-workers server is in drain mode, which nbsrv() can't tell
-	# apart from them all being down
-	acl is-ping path /ping
+	# Node decides whether the service is healthy (/ping) and ready for new clients (/ready), as it
+	# knows when the openvpn instances are being drained on purpose: then every vpn-workers server is
+	# in drain mode, which nbsrv() can't tell apart from them all being down
+	acl is-health-check path /ping /ready
 {{- if ne (getenv "MONITOR_SECRET_TOKEN") "" }}
 	acl is-haproxy-metrics path /metrics/haproxy
 	acl is-node-metrics path /metrics/node
@@ -51,18 +51,18 @@ frontend http-80
 	acl is-openvpn-metrics path /metrics/openvpn
 	acl is-vpn-metrics path /cluster_metrics
 	acl metrics-auth http_auth(metrics)
-	http-request deny if !is-ping !metrics-auth
+	http-request deny if !is-health-check !metrics-auth
 	http-request use-service prometheus-exporter if is-haproxy-metrics metrics-auth
 	use_backend node-exporter if is-node-metrics metrics-auth
 	use_backend process-exporter if is-process-metrics metrics-auth
 	use_backend openvpn-exporter if is-openvpn-metrics metrics-auth
 	use_backend vpn-master if is-vpn-metrics metrics-auth
 {{- end }}
-	use_backend vpn-health if is-ping
+	use_backend vpn-health if is-health-check
 
 backend vpn-health
 	mode http
-	# Fail straight away if Node isn't listening, rather than retrying past the liveness probe's timeout
+	# Fail straight away if Node isn't listening, rather than retrying past the probes' timeout
 	retries 0
 	server vpn0 127.0.0.1:8080
 {{- if ne (getenv "MONITOR_SECRET_TOKEN") "" }}
@@ -82,7 +82,7 @@ backend openvpn-exporter
 backend vpn-master
 	mode http
 	log global
-	# A plain connection check, as Node's /ping fails while openvpn is down, when metrics still matter
+	# A plain connection check, as Node's /ping and /ready fail while openvpn is down, when metrics still matter
 	server vpn0 127.0.0.1:8080 check
 {{- end }}
 

@@ -76,17 +76,20 @@ export const checkHealth = async ({
 };
 
 /**
- * Handles `/ping`, which haproxy forwards here for the liveness probe and docker-hc: 200 `OK` if
- * healthy (see checkHealth), otherwise 503 with the reason. Logs when the health changes rather than
- * on every request, and keeps error details out of the response, as `/ping` needs no auth.
+ * Resolves with the reason the service isn't ready for new clients, or undefined if it is, for
+ * `/ready`. Unlike checkHealth it isn't ready while draining, so that new clients go elsewhere.
  */
-export const pingHandler = ({
-	isDraining,
-	workers,
-	haproxy,
-	logger,
-	timeout,
-}: {
+export const checkReadiness = async ({
+	draining,
+	...rest
+}: Parameters<typeof checkHealth>[0]): Promise<string | undefined> => {
+	if (draining) {
+		return 'draining';
+	}
+	return await checkHealth({ draining, ...rest });
+};
+
+interface HealthHandlerOptions {
 	isDraining: () => boolean;
 	workers: Iterable<HealthCheckedWorker>;
 	haproxy: Pick<HAProxy, 'getServerStates'>;
@@ -94,15 +97,26 @@ export const pingHandler = ({
 		warning(message: string): unknown;
 		notice(message: string): unknown;
 	};
-	/** How long to wait for haproxy, in ms: keep it below the liveness probe's timeout */
+	/** How long to wait for haproxy, in ms: keep it below the probes' timeout */
 	timeout: number;
-}): RequestHandler => {
+}
+
+/**
+ * Responds 200 `OK` if `check` finds no problem, otherwise 503 with the problem. Calls `onChange`
+ * when the problem changes rather than on every request, and keeps error details out of the
+ * response (only passing them to `onChange`), as the health checks need no auth.
+ */
+const healthHandler = (
+	check: typeof checkHealth,
+	onChange: (problem: string | undefined, detail: string) => void,
+	{ isDraining, workers, haproxy, timeout }: HealthHandlerOptions,
+): RequestHandler => {
 	let lastProblem: string | undefined;
 	return async (_req, res) => {
 		let problem;
 		let detail = '';
 		try {
-			problem = await checkHealth({
+			problem = await check({
 				draining: isDraining(),
 				workers,
 				haproxy,
@@ -114,11 +128,7 @@ export const pingHandler = ({
 		}
 		if (problem !== lastProblem) {
 			lastProblem = problem;
-			if (problem == null) {
-				logger.notice('healthy');
-			} else {
-				logger.warning(`unhealthy: ${problem}${detail}`);
-			}
+			onChange(problem, detail);
 		}
 		if (problem == null) {
 			res.send('OK');
@@ -127,3 +137,37 @@ export const pingHandler = ({
 		}
 	};
 };
+
+/**
+ * Handles `/ping`, which haproxy forwards here for the liveness probe and docker-hc (see
+ * checkHealth), logging a warning when it becomes unhealthy.
+ */
+export const pingHandler = (opts: HealthHandlerOptions): RequestHandler =>
+	healthHandler(
+		checkHealth,
+		(problem, detail) => {
+			if (problem == null) {
+				opts.logger.notice('healthy');
+			} else {
+				opts.logger.warning(`unhealthy: ${problem}${detail}`);
+			}
+		},
+		opts,
+	);
+
+/**
+ * Handles `/ready`, which haproxy forwards here for the readiness probe (see checkReadiness). It only
+ * logs notices, as `/ping` already warns about the problems they share and draining is intended.
+ */
+export const readyHandler = (opts: HealthHandlerOptions): RequestHandler =>
+	healthHandler(
+		checkReadiness,
+		(problem, detail) => {
+			if (problem == null) {
+				opts.logger.notice('ready');
+			} else {
+				opts.logger.notice(`not ready: ${problem}${detail}`);
+			}
+		},
+		opts,
+	);

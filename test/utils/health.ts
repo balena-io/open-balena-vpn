@@ -25,8 +25,10 @@ import { Agent } from 'undici';
 import type { HAProxy } from '../../src/utils/haproxy.ts';
 import {
 	checkHealth,
+	checkReadiness,
 	type HealthCheckedWorker,
 	pingHandler,
+	readyHandler,
 } from '../../src/utils/health.ts';
 
 // srv_admin_state of a server that is `disabled` in the config (SRV_ADMF_CMAINT) for each state
@@ -150,11 +152,46 @@ export default () => {
 		});
 	});
 
-	describe('pingHandler()', () => {
+	describe('checkReadiness()', () => {
+		it('should not be ready while draining, without asking haproxy', async () => {
+			const haproxy = fakeHAProxy({ vpn1: 'ready' });
+			expect(
+				await checkReadiness({
+					draining: true,
+					workers: [worker('vpn1', true)],
+					haproxy,
+				}),
+			).to.equal('draining');
+			expect(haproxy.calls).to.equal(0);
+		});
+
+		it('should be ready if one running openvpn has a ready server', async () => {
+			expect(
+				await checkReadiness({
+					draining: false,
+					workers: [worker('vpn1', false), worker('vpn2', true)],
+					haproxy: fakeHAProxy({ vpn1: 'maint', vpn2: 'ready' }),
+				}),
+			).to.equal(undefined);
+		});
+
+		it('should not be ready when unhealthy', async () => {
+			expect(
+				await checkReadiness({
+					draining: false,
+					workers: [worker('vpn1', true)],
+					haproxy: fakeHAProxy({ vpn1: 'drain' }),
+				}),
+			).to.equal('no running openvpn instance has a ready haproxy server');
+		});
+	});
+
+	describe('pingHandler() and readyHandler()', () => {
 		let draining: boolean;
 		let haproxy: Pick<HAProxy, 'getServerStates'>;
 		let logs: string[];
 		let url: string;
+		let readyUrl: string;
 		let close: () => void;
 		// Bypass the mock API's global proxy dispatcher, which would also proxy loopback requests
 		let dispatcher: Agent;
@@ -171,26 +208,27 @@ export default () => {
 			draining = false;
 			haproxy = fakeHAProxy({ vpn1: 'ready' });
 			logs = [];
+			const options = {
+				isDraining: () => draining,
+				workers: [worker('vpn1', true)],
+				haproxy: {
+					getServerStates: (backend: string, signal?: AbortSignal) =>
+						haproxy.getServerStates(backend, signal),
+				},
+				logger: {
+					warning: (message: string) => logs.push(`warning: ${message}`),
+					notice: (message: string) => logs.push(`notice: ${message}`),
+				},
+				timeout: 50,
+			};
 			const app = express();
-			app.get(
-				'/ping',
-				pingHandler({
-					isDraining: () => draining,
-					workers: [worker('vpn1', true)],
-					haproxy: {
-						getServerStates: (backend, signal) =>
-							haproxy.getServerStates(backend, signal),
-					},
-					logger: {
-						warning: (message: string) => logs.push(`warning: ${message}`),
-						notice: (message: string) => logs.push(`notice: ${message}`),
-					},
-					timeout: 50,
-				}),
-			);
+			app.get('/ping', pingHandler(options));
+			app.get('/ready', readyHandler(options));
 			const server = app.listen(0, '127.0.0.1');
 			await once(server, 'listening');
-			url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/ping`;
+			const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+			url = `${base}/ping`;
+			readyUrl = `${base}/ready`;
 			close = () => server.close();
 		});
 
@@ -208,12 +246,44 @@ export default () => {
 			expect(logs).to.deep.equal([]);
 		});
 
-		it('should respond 200 OK while draining, with every server in drain mode', async () => {
+		it('should respond 200 OK when ready, also to HEAD, without logging', async () => {
+			const res = await fetch(readyUrl, { dispatcher });
+			expect(res.status).to.equal(200);
+			expect(await res.text()).to.equal('OK');
+			expect(
+				(await fetch(readyUrl, { method: 'HEAD', dispatcher })).status,
+			).to.equal(200);
+			expect(logs).to.deep.equal([]);
+		});
+
+		it('should respond 200 OK to /ping but 503 to /ready while draining, with every server in drain mode', async () => {
 			draining = true;
 			haproxy = fakeHAProxy({ vpn1: 'drain' });
 			const res = await fetch(url, { dispatcher });
 			expect(res.status).to.equal(200);
 			expect(await res.text()).to.equal('OK');
+			const readyRes = await fetch(readyUrl, { dispatcher });
+			expect(readyRes.status).to.equal(503);
+			expect(await readyRes.text()).to.equal('draining');
+			expect((await fetch(readyUrl, { dispatcher })).status).to.equal(503);
+			expect(logs).to.deep.equal(['notice: not ready: draining']);
+		});
+
+		it('should respond 503 to /ready with the reason, logging notices only when readiness changes', async () => {
+			haproxy = fakeHAProxy({ vpn1: 'drain' });
+			const res = await fetch(readyUrl, { dispatcher });
+			expect(res.status).to.equal(503);
+			expect(await res.text()).to.equal(
+				'no running openvpn instance has a ready haproxy server',
+			);
+			expect((await fetch(readyUrl, { dispatcher })).status).to.equal(503);
+			haproxy = fakeHAProxy({ vpn1: 'ready' });
+			expect((await fetch(readyUrl, { dispatcher })).status).to.equal(200);
+			expect((await fetch(readyUrl, { dispatcher })).status).to.equal(200);
+			expect(logs).to.deep.equal([
+				'notice: not ready: no running openvpn instance has a ready haproxy server',
+				'notice: ready',
+			]);
 		});
 
 		it('should respond 503 with the reason, logging only when the health changes', async () => {
