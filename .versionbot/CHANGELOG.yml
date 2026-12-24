@@ -1,4 +1,105 @@
 - commits:
+    - subject: Flush Sentry and OpenTelemetry before exiting
+      hash: 554416c8c6d3b3f3ae2f1893b17207f14f00c056
+      body: >
+        `process.exit()` skips the OpenTelemetry SDK's shutdown, so what its
+
+        exporters had batched was lost, and nothing waited for Sentry's queue.
+
+        The process now flushes both, together and for at most 2 seconds in
+        total,
+
+        before it exits, including when it fails to start.
+
+
+        The bound matters because nothing sets `OTEL_*` for this service, so the
+
+        SDK exports traces and metrics to OTLP on localhost:4318 where nothing
+
+        listens, and shutting down then retries for much longer. To keep the
+
+        flush quick, `metricReaders` is empty, as metrics are scraped from
+
+        `/cluster_metrics`, and traces are not recorded unless
+        `OTEL_TRACES_SAMPLER`
+
+        is set, so that setting it restores the SDK's usual choice of sampler.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+    - subject: Exit on SIGTERM before the kubelet's SIGKILL
+      hash: 97a1766585753e91fa1968bfb38a7d6233a86199
+      body: >
+        On SIGTERM the process drains every openvpn instance and exits once they
+
+        have all finished, which is straight away when none has clients. But the
+
+        drain had no limit of its own: if it was still running at the end of the
+
+        timeout (a stalled haproxy socket, or many clients), s6's
+        `timeout-kill`,
+
+        which uses the same value as the pod's grace period in production, and
+        the
+
+        kubelet's SIGKILL raced it, so nothing was logged and Sentry and
+
+        OpenTelemetry could not be flushed.
+
+
+        The drain now has a budget of `SIGTERM_TIMEOUT_MS` minus 5 seconds (or
+        half of
+
+        it, if the timeout is shorter than 10 seconds). Clients are spaced out
+        over
+
+        that budget, and the process logs that instances were still draining and
+
+        exits with 0 when it runs out, as it does when they all finish.
+
+
+        A timeout under 5 seconds leaves no time to drain, flush and exit, so
+
+        `SIGTERM_TIMEOUT_MS` below 5000 now fails at startup.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+    - subject: Add `SIGTERM_TIMEOUT_MS`, falling back to `DEFAULT_SIGTERM_TIMEOUT`
+      hash: 5aefe1d1df07a958899c003164cf5b1afbd84be0
+      body: >
+        The SIGTERM timeout was configured in seconds as
+        `DEFAULT_SIGTERM_TIMEOUT`,
+
+        which no other balena service matches. `SIGTERM_TIMEOUT_MS` takes it in
+
+        milliseconds, and `DEFAULT_SIGTERM_TIMEOUT` (seconds) is still used when
+        it
+
+        isn't set, so existing deployments keep working unchanged. An empty
+        value
+
+        counts as unset, as with the other variables.
+
+
+        confd's `timeout-kill.tmpl`, which sets how long s6 waits between
+        SIGTERM and
+
+        SIGKILL for each service, reads both variables the same way, so that it
+
+        can't disagree with the app about the timeout.
+      footer:
+        Change-type: minor
+        change-type: minor
+      author: Pagan Gazzard
+      nested: []
+  version: 12.8.0
+  title: ""
+  date: 2026-12-24T20:46:55.526Z
+- commits:
     - subject: Update dependency debian_13/haproxy to v3.0.11-1+deb13u6
       hash: e20cff191be8356814a41d9adc1fda8a824d6894
       body: |
