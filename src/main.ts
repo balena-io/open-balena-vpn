@@ -18,12 +18,13 @@
 import { metrics } from '@balena/node-metrics-gatherer';
 import express from 'express';
 
+import { sdk } from './init-instrumentation.ts';
 import { apiServer } from './api.ts';
 import proxyWorker from './proxy-worker.ts';
 import { VpnWorker } from './vpn-worker.ts';
 import { getLogger, toggleVerbose, VERSION } from './utils/index.ts';
 import {
-	DEFAULT_SIGTERM_TIMEOUT,
+	SIGTERM_DRAIN_TIMEOUT_MS,
 	TRUST_PROXY,
 	VPN_API_PORT,
 	VPN_HAPROXY_SOCKET,
@@ -42,7 +43,9 @@ import {
 	Metrics,
 	observeSessionBitrates,
 } from './utils/metrics.ts';
+import { Sentry } from './utils/errors.ts';
 import { service } from './utils/service.ts';
+import { drainAll, flushAll } from './utils/shutdown.ts';
 
 const masterLogger = getLogger('master');
 
@@ -61,6 +64,12 @@ process.on('SIGUSR2', () => {
 	masterLogger.notice(`verbose logging ${verbose ? 'enabled' : 'disabled'}`);
 });
 
+// process.exit() skips the exporters' own shutdown, which would lose what they have batched
+const flushAndExit = async (code: number) => {
+	await flushAll([() => Sentry.flush(2000), () => sdk.shutdown()], 2000);
+	process.exit(code);
+};
+
 let shuttingDown = false;
 const shutdown = async () => {
 	if (shuttingDown) {
@@ -68,11 +77,19 @@ const shutdown = async () => {
 	}
 	shuttingDown = true;
 	masterLogger.notice(
-		`draining ${vpnWorkers.length} openvpn instance(s) for up to ${DEFAULT_SIGTERM_TIMEOUT}ms`,
+		`draining ${vpnWorkers.length} openvpn instance(s) for up to ${SIGTERM_DRAIN_TIMEOUT_MS}ms`,
 	);
-	await Promise.allSettled(vpnWorkers.map((vpnWorker) => vpnWorker.drain()));
-	masterLogger.notice(`all ${vpnWorkers.length} openvpn instance(s) drained`);
-	process.exit(0);
+	// Exit as soon as every instance has drained, which is straight away when it has no clients,
+	// but not later than the drain budget, as the kubelet and s6 would otherwise kill us with SIGKILL
+	const drained = await drainAll(vpnWorkers, SIGTERM_DRAIN_TIMEOUT_MS);
+	if (drained) {
+		masterLogger.notice(`all ${vpnWorkers.length} openvpn instance(s) drained`);
+	} else {
+		masterLogger.warning(
+			`openvpn instance(s) still draining after ${SIGTERM_DRAIN_TIMEOUT_MS}ms, exiting`,
+		);
+	}
+	await flushAndExit(0);
 };
 
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
@@ -151,5 +168,5 @@ try {
 	void service.scheduleHeartbeat();
 } catch (err) {
 	console.error('Error starting:', err);
-	process.exit(1);
+	await flushAndExit(1);
 }

@@ -19,11 +19,21 @@ import { set } from '@balena/es-version';
 // Set the desired es version for downstream modules that support it, before we import any
 set('es2021');
 
-import { NodeSDK } from '@opentelemetry/sdk-node';
+import { optionalVar } from '@balena/env-parsing';
+import { NodeSDK, tracing } from '@opentelemetry/sdk-node';
 import { ExpressInstrumentation } from '@opentelemetry/instrumentation-express';
 import { HttpInstrumentation } from '@opentelemetry/instrumentation-http';
 
-const sdk = new NodeSDK({
+export const sdk = new NodeSDK({
 	instrumentations: [new ExpressInstrumentation(), new HttpInstrumentation()],
+	// Metrics are scraped by prometheus from /cluster_metrics, so there is nothing for the default
+	// OTLP metrics exporter to send them to. This also makes the SDK ignore OTEL_METRICS_EXPORTER.
+	metricReaders: [],
+	// Nothing collects traces unless the deployment configures it, so don't record them until it does.
+	// Trimmed, as the SDK treats an empty or blank value as unset and would then record.
+	sampler:
+		optionalVar('OTEL_TRACES_SAMPLER', '').trim() === ''
+			? new tracing.AlwaysOffSampler()
+			: undefined,
 });
 sdk.start();
