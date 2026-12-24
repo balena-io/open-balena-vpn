@@ -23,6 +23,8 @@ import { EventEmitter } from 'eventemitter3';
 import fs from 'fs';
 import net from 'net';
 import { once } from 'node:events';
+import os from 'node:os';
+import path from 'node:path';
 import * as timers from 'node:timers';
 import {
 	VPN_API_PORT,
@@ -94,9 +96,19 @@ const MANAGEMENT_CONNECT_TIMEOUT = 5 * SECONDS;
 const COMMAND_TIMEOUT = 30 * SECONDS;
 const INIT_TIMEOUT = 30 * SECONDS;
 
-const canConnect = (port: number, host: string, timeout: number) =>
+/**
+ * Where openvpn's management interface listens: a unix socket, which only this process's user can
+ * connect to, or (only for tests, as anyone on the host could connect) a TCP port
+ */
+export type ManagementAddress =
+	{ path: string } | { host: string; port: number };
+
+const describeAddress = (address: ManagementAddress) =>
+	'path' in address ? address.path : `${address.host}:${address.port}`;
+
+const canConnect = (address: ManagementAddress, timeout: number) =>
 	new Promise<boolean>((resolve) => {
-		const socket = net.connect(port, host);
+		const socket = net.connect(address);
 		socket.setTimeout(timeout);
 		socket.on('connect', () => {
 			socket.end();
@@ -110,10 +122,9 @@ const canConnect = (port: number, host: string, timeout: number) =>
 		}
 	});
 
-/** Resolves once the port accepts connections, or throws a `TimeoutError` after `timeout` ms */
-export const waitForPort = async (
-	port: number,
-	host: string,
+/** Resolves once the address accepts connections, or throws a `TimeoutError` after `timeout` ms */
+export const waitForListener = async (
+	address: ManagementAddress,
 	timeout: number,
 ) => {
 	const deadline = Date.now() + timeout;
@@ -121,18 +132,34 @@ export const waitForPort = async (
 	// since `socket.setTimeout(0)` would disable the attempt's timeout
 	const remaining = () => Math.max(deadline - Date.now(), 1);
 	while (
-		!(await canConnect(
-			port,
-			host,
-			Math.min(CONNECT_ATTEMPT_TIMEOUT, remaining()),
-		))
+		!(await canConnect(address, Math.min(CONNECT_ATTEMPT_TIMEOUT, remaining())))
 	) {
 		if (Date.now() >= deadline) {
 			throw new TimeoutError(
-				`${host}:${port} did not accept connections within ${timeout}ms`,
+				`${describeAddress(address)} did not accept connections within ${timeout}ms`,
 			);
 		}
 		await setTimeout(Math.min(CONNECT_RETRY_DELAY, remaining()));
+	}
+};
+
+/**
+ * Creates the directory if needed and checks that only this process's user can use it, since
+ * anyone who can connect to the management interface can authorise any client and sees every
+ * client's credentials
+ */
+export const ensurePrivateDirectory = async (dir: string) => {
+	await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+	const stats = await fs.promises.lstat(dir);
+	if (
+		!stats.isDirectory() ||
+		stats.uid !== process.getuid?.() ||
+		// Any permission bits for the group or others
+		stats.mode % 0o100 !== 0
+	) {
+		throw new Error(
+			`${dir} must be a directory (not a symlink) owned by uid ${process.getuid?.()} that no one else can access`,
+		);
 	}
 };
 
@@ -187,17 +214,16 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 	}> = [];
 	private buf = '';
 	private readonly pidFile: string;
-	private readonly mgtHost = '127.0.0.1';
 	private instanceId: number;
 	private vpnPort: number;
-	private mgtPort: number;
+	private management: ManagementAddress;
 	private subnet: Netmask;
 	private gateway?: string;
 
 	constructor(
 		instanceId: number,
 		vpnPort: number,
-		mgtPort: number,
+		management: ManagementAddress,
 		subnet: Netmask,
 		gateway?: string,
 		debug?: boolean,
@@ -205,7 +231,7 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 		super();
 		this.instanceId = instanceId;
 		this.vpnPort = vpnPort;
-		this.mgtPort = mgtPort;
+		this.management = management;
 		this.subnet = subnet;
 		this.gateway = gateway;
 		this.pidFile = `/var/run/openvpn/server-${this.instanceId}.pid`;
@@ -239,8 +265,16 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 			'--port',
 			`${this.vpnPort}`,
 			'--management',
-			this.mgtHost,
-			`${this.mgtPort}`,
+			...('path' in this.management
+				? [
+						this.management.path,
+						'unix',
+						// openvpn binds the socket as root before dropping privileges, and then only
+						// accepts connections from this process's user
+						'--management-client-user',
+						os.userInfo().username,
+					]
+				: [this.management.host, `${this.management.port}`]),
 			'--management-hold',
 			'--ifconfig',
 			gateway,
@@ -408,6 +442,9 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 
 	public async start() {
 		await this.killOrphan();
+		if ('path' in this.management) {
+			await ensurePrivateDirectory(path.dirname(this.management.path));
+		}
 		this.process = spawn('/usr/sbin/openvpn', this.args(), {
 			stdio: ['ignore', 'pipe', 'pipe'],
 		});
@@ -425,7 +462,7 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 		this.process.on('exit', (code, signal) => {
 			this.emit('process:exit', code, signal);
 		});
-		await waitForPort(this.mgtPort, this.mgtHost, STARTUP_TIMEOUT);
+		await waitForListener(this.management, STARTUP_TIMEOUT);
 	}
 
 	public pid() {
@@ -444,7 +481,7 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 		if (this.socket != null) {
 			throw new Error('already connected to the management interface');
 		}
-		const socket = net.connect(this.mgtPort, this.mgtHost);
+		const socket = net.connect(this.management);
 		try {
 			await once(socket, 'connect', {
 				signal: AbortSignal.timeout(MANAGEMENT_CONNECT_TIMEOUT),

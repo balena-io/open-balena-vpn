@@ -42,7 +42,6 @@ import { VpnWorker } from '../src/vpn-worker.ts';
 import {
 	VPN_API_PORT,
 	VPN_BASE_IP,
-	VPN_BASE_MANAGEMENT_PORT,
 	VPN_BASE_MASK,
 	VPN_BASE_PORT,
 	VPN_INSTANCE_SUBNET_BITMASK,
@@ -543,7 +542,7 @@ describe('orphaned openvpn', function () {
 		new VpnManager(
 			instanceId,
 			VPN_BASE_PORT + instanceId,
-			VPN_BASE_MANAGEMENT_PORT + instanceId,
+			{ path: `/run/openvpn-management/server-${instanceId}.sock` },
 			new Netmask(VPN_BASE_IP, VPN_BASE_MASK).split(
 				VPN_INSTANCE_SUBNET_BITMASK,
 			)[instanceId - 1],

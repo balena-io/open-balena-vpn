@@ -20,14 +20,21 @@ import type { EventEmitter } from 'eventemitter3';
 import 'mocha';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import fs from 'node:fs/promises';
 import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import readline from 'node:readline';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { TimeoutError } from 'p-timeout';
 
 import { Netmask } from '../../src/utils/netmask.ts';
-import { VpnManager, waitForPort } from '../../src/utils/openvpn.ts';
+import {
+	ensurePrivateDirectory,
+	VpnManager,
+	waitForListener,
+} from '../../src/utils/openvpn.ts';
 
 // `VpnManager` uses eventemitter3, whose typings don't satisfy `once` from `node:events`
 const nextEvent = (emitter: EventEmitter, event: string) =>
@@ -48,12 +55,12 @@ const getClosedPort = async () => {
 };
 
 export default () => {
-	describe('waitForPort', () => {
+	describe('waitForListener', () => {
 		it('should resolve once the port accepts connections', async () => {
 			const port = await getClosedPort();
 			const server = net.createServer((socket) => socket.end());
 			try {
-				const waiting = waitForPort(port, '127.0.0.1', 5000);
+				const waiting = waitForListener({ host: '127.0.0.1', port }, 5000);
 				// Let it find the port closed first
 				await setTimeout(300);
 				server.listen(port, '127.0.0.1');
@@ -68,7 +75,7 @@ export default () => {
 			const started = Date.now();
 			let err;
 			try {
-				await waitForPort(port, '127.0.0.1', 300);
+				await waitForListener({ host: '127.0.0.1', port }, 300);
 			} catch (e) {
 				err = e;
 			}
@@ -82,7 +89,7 @@ export default () => {
 			const port = await getClosedPort();
 			let err;
 			try {
-				await waitForPort(port, '127.0.0.1', 0);
+				await waitForListener({ host: '127.0.0.1', port }, 0);
 			} catch (e) {
 				err = e;
 			}
@@ -121,7 +128,7 @@ export default () => {
 				const started = Date.now();
 				let err;
 				try {
-					await waitForPort(port, '127.0.0.1', 300);
+					await waitForListener({ host: '127.0.0.1', port }, 300);
 				} catch (e) {
 					err = e;
 				}
@@ -137,6 +144,63 @@ export default () => {
 		});
 	});
 
+	describe('ensurePrivateDirectory', () => {
+		let tmp: Awaited<ReturnType<typeof fs.mkdtempDisposable>>;
+		beforeEach(async () => {
+			tmp = await fs.mkdtempDisposable(path.join(os.tmpdir(), 'private-dir-'));
+		});
+		afterEach(async () => {
+			await tmp.remove();
+		});
+
+		const rejection = async (dir: string, message = /must be a directory/) => {
+			let err;
+			try {
+				await ensurePrivateDirectory(dir);
+			} catch (e) {
+				err = e;
+			}
+			expect(err).to.be.instanceOf(Error);
+			expect(err.message).to.match(message);
+		};
+
+		it('should create a missing directory that only this user can access', async () => {
+			const dir = path.join(tmp.path, 'a', 'management');
+			await ensurePrivateDirectory(dir);
+			const stats = await fs.lstat(dir);
+			expect(stats.isDirectory()).to.equal(true);
+			expect(stats.mode % 0o1000).to.equal(0o700);
+		});
+
+		it('should accept an existing directory that only this user can access', async () => {
+			const dir = path.join(tmp.path, 'management');
+			await fs.mkdir(dir, { mode: 0o700 });
+			await ensurePrivateDirectory(dir);
+		});
+
+		it('should reject a directory that others can access', async () => {
+			const dir = path.join(tmp.path, 'management');
+			await fs.mkdir(dir);
+			await fs.chmod(dir, 0o750);
+			await rejection(dir);
+		});
+
+		it('should reject a symlink, even to a private directory', async () => {
+			const target = path.join(tmp.path, 'target');
+			await fs.mkdir(target, { mode: 0o700 });
+			const dir = path.join(tmp.path, 'management');
+			await fs.symlink(target, dir);
+			await rejection(dir);
+		});
+
+		it('should reject a file', async () => {
+			const file = path.join(tmp.path, 'management');
+			await fs.writeFile(file, '', { mode: 0o600 });
+			// mkdir fails before the check
+			await rejection(file, /EEXIST/);
+		});
+	});
+
 	describe('management interface', () => {
 		let server: net.Server;
 		let connection: net.Socket;
@@ -149,7 +213,12 @@ export default () => {
 			server = net.createServer().listen(0, '127.0.0.1');
 			await once(server, 'listening');
 			const { port } = server.address() as net.AddressInfo;
-			manager = new VpnManager(1, 0, port, new Netmask('10.240.0.0', 24));
+			manager = new VpnManager(
+				1,
+				0,
+				{ host: '127.0.0.1', port },
+				new Netmask('10.240.0.0', 24),
+			);
 			const [[socket]] = await Promise.all([
 				once(server, 'connection') as Promise<[net.Socket]>,
 				manager.connect(),
