@@ -1,7 +1,7 @@
 {
   "name": "open-balena-vpn",
   "private": true,
-  "version": "12.6.33",
+  "version": "12.6.34",
   "description": "RESTful VPN api",
   "type": "module",
   "license": "AGPL-3.0",
@@ -80,6 +80,6 @@
     "exit": true
   },
   "versionist": {
-    "publishedAt": "2026-12-24T00:57:26.086Z"
+    "publishedAt": "2026-12-24T02:59:22.196Z"
   }
 }

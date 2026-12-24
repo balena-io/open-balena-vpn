@@ -1,4 +1,40 @@
 - commits:
+    - subject: Validate device credentials before checking them with the API
+      hash: cf966588c85f6c7a74d92e65bc6f94ac8dee6011
+      body: |
+        `checkDeviceAuth` passed any username and password from the client on
+        to the API. It now first validates them with compiled zod schemas: the
+        username must be a device uuid (32 or 62 lowercase hex characters, as
+        the API enforces) and the password printable ASCII, so that it's valid
+        as a bearer token header. Anything else is rejected without asking the
+        API, and handled like other auth failures (after `DELAY_ON_AUTH_FAIL`).
+        An invalid username isn't logged, as it comes from the client, but the
+        uuid is still logged for an invalid password so that the failing device
+        can be identified. The username is also URI encoded when building the
+        API url.
+
+        The docker suite's usernames are now uuids.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+    - subject: Move `checkDeviceAuth` to `src/utils/auth.ts`
+      hash: 8aba84588eeb7173375d37eb8bde631b98c659af
+      body: |
+        It was only reachable through the HTTP API in `src/api.ts`. It now has
+        its own module, unchanged, so that it can be tested directly and used
+        by other callers, and gets a docker-free test that it checks a device's
+        credentials with the API.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+  version: 12.6.34
+  title: ""
+  date: 2026-12-24T02:59:21.798Z
+- commits:
     - subject: Serve openvpn's management interface on a root-only unix socket
       hash: 727f85222734167ea28d02bf913a2f5d7b58e817
       body: |
