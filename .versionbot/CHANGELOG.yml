@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update dependency debian_13/haproxy to v3.0.11-1+deb13u6
+      hash: e20cff191be8356814a41d9adc1fda8a824d6894
+      body: |
+        Update debian_13/haproxy from 3.0.11-1+deb13u5 to 3.0.11-1+deb13u6
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.7.1
+  title: ""
+  date: 2026-12-24T20:32:48.264Z
+- commits:
     - subject: Don't reuse idle haproxy connections for health checks
       hash: f61ef35f5171aef037852f895b41ca08f80baf3d
       body: |
