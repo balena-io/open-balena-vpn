@@ -51,7 +51,7 @@ export default () => {
 				.forHostname(apiHostname)
 				.thenCallback(async (req) => {
 					called++;
-					const body = (await req.body.getJson()) as { is_alive: boolean };
+					const body = (await req.body.getJson<{ is_alive: boolean }>())!;
 					isAlive = body.is_alive;
 					return { statusCode: 200, body: 'OK' };
 				});
