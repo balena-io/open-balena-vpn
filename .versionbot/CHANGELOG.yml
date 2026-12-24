@@ -1,4 +1,106 @@
 - commits:
+    - subject: Don't reuse idle haproxy connections for health checks
+      hash: f61ef35f5171aef037852f895b41ca08f80baf3d
+      body: |
+        The `vpn-health` backend doesn't retry, so a request haproxy sends over
+        an idle connection that Node is closing at its keep-alive timeout
+        would fail. Load balancers that keep their health check connection open
+        could hit that, so it now always opens a new connection to Node.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+    - subject: Handle health checks that overlap a drain or each other
+      hash: 961c00381c4b1d0669dcfeb42cce73b637fa76d3
+      body: |
+        A check that started just before SIGTERM could see haproxy's servers
+        already in drain mode, so `/ping` failed and warned once, although the
+        drain is intended. A check that finds a problem now checks again if
+        draining has started meanwhile.
+
+        Overlapping checks could also finish out of order and log a stale change
+        last, so changes are now only logged from a check that started after the
+        last one logged.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+    - subject: Answer `/ping` on the PROXY protocol port as `/ready`
+      hash: 9ef407036c646244cfc432267a0387893738f9db
+      body: |
+        Port 81 accepts the PROXY protocol for health checks from a load
+        balancer, which used `/ping` to stop sending new clients to an instance
+        once it starts draining. Now that `/ping` stays healthy while draining,
+        haproxy rewrites `/ping` on that port to `/ready`, so such a load
+        balancer keeps that behaviour without changing its health check. It
+        matches the listener by name, as with the PROXY protocol `dst_port` is
+        the port from the PROXY header rather than 81.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+    - subject: Share haproxy queries between health checks
+      hash: 8ca1ff9a91d1bd5867b25a8ebe98352f6e093639
+      body: |
+        `/ping` and `/ready` need no auth, and each request queried haproxy's
+        admin socket over a new connection, so a burst of requests could
+        saturate it, failing the real probes and delaying openvpn registration.
+        Health checks now share one query per backend while it runs and for a
+        second after it settles, so how often they are requested no longer sets
+        how often Node connects to haproxy. The shared query has its own
+        timeout, and each request still stops waiting at its own.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+    - subject: Add `/ready`, which fails while draining
+      hash: 1abe8316742edb158a10226fa85180a705cd6086
+      body: |
+        `/ping` now stays healthy while draining so that the liveness probe
+        doesn't restart the container part way through a drain, which also
+        means it no longer tells a readiness check to stop sending new clients.
+        `/ready` makes the same checks as `/ping` but also fails while
+        draining, so readiness checks should use it instead of `/ping`.
+
+        haproxy forwards it to Node in the same way as `/ping`, and it logs
+        changes in readiness as notices, as `/ping` already warns about the
+        problems they share and draining is intended.
+      footer:
+        Change-type: minor
+        change-type: minor
+      author: Pagan Gazzard
+      nested: []
+    - subject: Keep `/ping` healthy while draining
+      hash: 035c9c8527c772ab8689e88e25048bff89aee9da
+      body: |
+        haproxy answered `/ping` itself, failing it when no vpn-workers server
+        was usable (`nbsrv(vpn-workers) lt 1`). Draining puts every server into
+        drain mode on purpose, so `/ping` failed as soon as a drain started and
+        the liveness probe restarted the container part way through it,
+        disconnecting all the clients still waiting to be drained at once
+        instead of spacing them out.
+
+        haproxy now forwards `/ping` to Node, which knows when it is draining.
+        It reports healthy while draining, and otherwise only if at least one
+        openvpn instance is running and haproxy reports its server as ready, so
+        it still fails if haproxy has lost the registrations, e.g. after a
+        restart. It logs when the health changes rather than on every probe,
+        and keeps error details out of the response, as `/ping` needs no auth.
+        The metrics backend now uses a plain connection check instead
+        of `/ping`, so that metrics stay available while openvpn is down.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+  version: 12.7.0
+  title: ""
+  date: 2026-12-24T19:51:16.168Z
+- commits:
     - subject: Validate device credentials before checking them with the API
       hash: cf966588c85f6c7a74d92e65bc6f94ac8dee6011
       body: |
