@@ -21,7 +21,7 @@ import net from 'node:net';
 import { setTimeout } from 'node:timers/promises';
 import 'mocha';
 
-import { HAProxy } from '../../src/utils/haproxy.ts';
+import { HAProxy, isServerReady } from '../../src/utils/haproxy.ts';
 
 interface FakeServer {
 	addr: string;
@@ -219,6 +219,50 @@ export default () => {
 				expect(err.message).to.equal(
 					'haproxy didn\'t list the servers of backend other-backend (haproxy said: "Can\'t find backend.")',
 				);
+			});
+		});
+
+		describe('.getServerStates()', () => {
+			it("should resolve with the fields of each of the backend's servers by name", async () => {
+				const states = await haproxy.getServerStates('vpn-workers');
+				expect(Array.from(states.keys())).to.deep.equal(['vpn1', 'vpn2']);
+				expect(states.get('vpn1')).to.include({
+					be_name: 'vpn-workers',
+					srv_name: 'vpn1',
+					srv_port: '10000',
+					srv_admin_state: '5',
+				});
+			});
+
+			it("should reject with haproxy's response for a backend it doesn't list", async () => {
+				let err;
+				try {
+					await haproxy.getServerStates('other-backend');
+				} catch (e) {
+					err = e;
+				}
+				expect(err).to.be.instanceOf(Error);
+				expect(err.message).to.equal(
+					'haproxy didn\'t list the servers of backend other-backend (haproxy said: "Can\'t find backend.")',
+				);
+			});
+		});
+
+		describe('isServerReady()', () => {
+			it('should be true only for a ready server, not one in maintenance or drain mode', async () => {
+				servers.get('vpn-workers/vpn1')!.state = 'ready';
+				servers.get('vpn-workers/vpn2')!.state = 'drain';
+				const states = await haproxy.getServerStates('vpn-workers');
+				expect(isServerReady(states.get('vpn1')!)).to.equal(true);
+				expect(isServerReady(states.get('vpn2')!)).to.equal(false);
+				servers.get('vpn-workers/vpn2')!.state = 'maint';
+				const maint = await haproxy.getServerStates('vpn-workers');
+				expect(isServerReady(maint.get('vpn2')!)).to.equal(false);
+			});
+
+			it('should be false for a missing or malformed admin state', () => {
+				expect(isServerReady({})).to.equal(false);
+				expect(isServerReady({ srv_admin_state: '-' })).to.equal(false);
 			});
 		});
 

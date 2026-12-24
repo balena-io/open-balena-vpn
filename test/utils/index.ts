@@ -17,12 +17,16 @@
 
 import 'mocha';
 import haproxyTests from './haproxy.ts';
+import healthTests from './health.ts';
 import netmaskTests from './netmask.ts';
 import openvpnTests from './openvpn.ts';
 
 export default () => {
 	describe('haproxy', () => {
 		haproxyTests();
+	});
+	describe('health', () => {
+		healthTests();
 	});
 	describe('netmask', () => {
 		netmaskTests();
