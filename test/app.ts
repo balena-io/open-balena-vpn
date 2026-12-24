@@ -181,7 +181,7 @@ describe('VPN Events', function () {
 			.once()
 			.thenCallback(async (req) => {
 				expectTraceParent(req.headers);
-				resolveEvent((await req.body.getJson()) as Record<string, unknown>);
+				resolveEvent((await req.body.getJson<Record<string, unknown>>())!);
 				return { statusCode: 200, body: 'OK' };
 			});
 
