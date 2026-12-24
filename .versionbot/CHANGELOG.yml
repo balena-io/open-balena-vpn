@@ -1,4 +1,28 @@
 - commits:
+    - subject: Serve openvpn's management interface on a root-only unix socket
+      hash: 727f85222734167ea28d02bf913a2f5d7b58e817
+      body: |
+        The management interface listened on a TCP port on 127.0.0.1, so any
+        local user, such as haproxy's, could connect to it whenever Node
+        wasn't connected and run any command, such as disconnecting clients.
+
+        Each instance now listens on `/run/openvpn-management/server-<id>.sock`
+        with `--management-client-user` set to Node's user. openvpn binds it as
+        root before dropping privileges, and Node creates the directory with
+        mode 0700 and refuses to start openvpn if it's anything else (a
+        symlink, another owner, or accessible to others). This is needed
+        before authenticating clients through the management interface, which
+        carries every client's credentials. `VPN_BASE_MANAGEMENT_PORT` is no
+        longer used.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+  version: 12.6.33
+  title: ""
+  date: 2026-12-24T00:57:25.681Z
+- commits:
     - subject: Update rust:1-trixie Docker digest to d8efef4
       hash: cab8ae8512b560e4f0840bfee0f0ae094f771839
       body: |
