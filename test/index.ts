@@ -16,6 +16,7 @@
 */
 
 import 'mocha';
+import authTests from './auth.ts';
 import connectProxyTests from './connect-proxy/index.ts';
 import serviceTests from './service.ts';
 import utilsTests from './utils/index.ts';
@@ -30,6 +31,9 @@ after(async () => {
 	await stopMockApi();
 });
 
+describe('auth', () => {
+	authTests();
+});
 describe('connect-proxy', () => {
 	connectProxyTests();
 });

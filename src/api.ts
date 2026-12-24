@@ -18,20 +18,14 @@
 import { metrics } from '@balena/node-metrics-gatherer';
 import compression from 'compression';
 import express from 'express';
-import memoize from 'memoizee';
 import morgan from 'morgan';
 
-import { getLogger, getPassthrough } from './utils/index.ts';
-import {
-	BALENA_API_INTERNAL_HOST,
-	DELAY_ON_AUTH_FAIL,
-	TRUST_PROXY,
-	VPN_AUTH_CACHE_TIMEOUT,
-} from './utils/config.ts';
+import { getLogger } from './utils/index.ts';
+import { authFailureMessage, checkDeviceAuth } from './utils/auth.ts';
+import { DELAY_ON_AUTH_FAIL, TRUST_PROXY } from './utils/config.ts';
 import { captureException, Sentry } from './utils/errors.ts';
 import { hasDurationData, hasCommonName } from './utils/openvpn.ts';
 import { setTimeout } from 'timers/promises';
-import { pooledRequest } from './utils/request.ts';
 import { Metrics } from './utils/metrics.ts';
 import { setConnected } from './utils/clients.ts';
 import { trace } from '@opentelemetry/api';
@@ -46,49 +40,6 @@ const fromLocalHost: express.RequestHandler = (req, res, next) => {
 
 	next();
 };
-
-const checkDeviceAuth = (() => {
-	class ExpectedAuthError extends Error {
-		public statusCode: number;
-		constructor(statusCode: number) {
-			super();
-			this.statusCode = statusCode;
-		}
-	}
-	const $checkDeviceAuth = memoize(
-		async (username: string, password: string) => {
-			const { status: statusCode } = await pooledRequest(
-				`${BALENA_API_INTERNAL_HOST}/services/vpn/auth/${username}`,
-				getPassthrough(`Bearer ${password}`),
-			);
-			if ([200, 401, 403].includes(statusCode)) {
-				return statusCode;
-			}
-			if (statusCode === 503) {
-				// 503 is an expected error code but we don't want to cache it, so we throw a special error that will not be cached
-				// but will be caught and and have the actual status code returned to the client so it can do normal failure handling
-				// (eg delaying to reduce load).
-				throw new ExpectedAuthError(statusCode);
-			}
-			throw new Error(`Unexpected status code from the API: ${statusCode}`);
-		},
-		{
-			maxAge: VPN_AUTH_CACHE_TIMEOUT,
-			primitive: true,
-			promise: true,
-		},
-	);
-	return async (username: string, password: string) => {
-		try {
-			return await $checkDeviceAuth(username, password);
-		} catch (err) {
-			if (err instanceof ExpectedAuthError) {
-				return err.statusCode;
-			}
-			throw err;
-		}
-	};
-})();
 
 export const apiFactory = (serviceId: number) => {
 	const api = express.Router();
@@ -150,9 +101,7 @@ export const apiFactory = (serviceId: number) => {
 			if (statusCode === 200) {
 				return res.send('OK');
 			} else {
-				logger.info(
-					`AUTH FAIL: API Authentication failed for ${req.body.username}`,
-				);
+				logger.info(authFailureMessage(statusCode, req.body.username));
 				metrics.inc(Metrics.AuthFailures);
 				await setTimeout(DELAY_ON_AUTH_FAIL);
 				return res.status(401).end();
