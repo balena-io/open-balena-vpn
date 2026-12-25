@@ -21,8 +21,10 @@ push "ping-exit {{ getenv "VPN_KEEPALIVE_TIMEOUT" "60" }}"          # timeout
 # Increase the max clients from the default of 1024 (hard limit applied by subnet/pool config)
 max-clients 32768
 
-# Allow authorisation via username/password.
-script-security 3 # Level 3 for username/password auth
+# Authorise clients by username/password, which the management interface checks
+# (--management-client-auth). No scripts are run by openvpn itself (the learn-address plugin starts
+# its own), so they get no passwords either.
+script-security 1
 verify-client-cert none
 username-as-common-name
 

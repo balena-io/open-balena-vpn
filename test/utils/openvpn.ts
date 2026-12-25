@@ -31,6 +31,7 @@ import { TimeoutError } from 'p-timeout';
 
 import { Netmask } from '../../src/utils/netmask.ts';
 import {
+	type ClientEnv,
 	ensurePrivateDirectory,
 	VpnManager,
 	waitForListener,
@@ -237,7 +238,7 @@ export default () => {
 
 		it('should resolve with SUCCESS and reject with ERROR replies, in order', async () => {
 			const bytecount = manager.exec('bytecount 60');
-			const killError = manager.killClient('abc').then(
+			const killError = manager.exec('kill abc').then(
 				() => undefined,
 				(e: Error) => e,
 			);
@@ -256,8 +257,8 @@ export default () => {
 
 		it('should emit notifications that arrive between and around replies', async () => {
 			const bytecounts: unknown[] = [];
-			manager.on('client:bytecount', (clientId, data) => {
-				bytecounts.push([clientId, data]);
+			manager.on('client:bytecount', (id, data) => {
+				bytecounts.push([id, data]);
 			});
 			const established = nextEvent(manager, 'client:established');
 			const bytecount = manager.enableBytecountReporting(60);
@@ -271,10 +272,361 @@ export default () => {
 				'bc\r\n>CLIENT:ENV,END\r\nSUCCESS: bytecount interval changed\r\n',
 			);
 			await bytecount;
-			expect(await established).to.deep.equal([3, { common_name: 'abc' }]);
+			const [clientId, env] = (await established) as [number, ClientEnv];
+			expect(clientId).to.equal(3);
+			expect(env.get('common_name')).to.equal('abc');
 			expect(bytecounts).to.deep.equal([
 				[3, { bytes_received: 100, bytes_sent: 200 }],
 			]);
+		});
+
+		it('should emit CONNECT and REAUTH notifications with their client and key ids and env', async () => {
+			const connect = nextEvent(manager, 'client:connect');
+			const reauth = nextEvent(manager, 'client:reauth');
+			connection.write(
+				[
+					'>CLIENT:CONNECT,7,1',
+					'>CLIENT:ENV,username=uuid',
+					'>CLIENT:ENV,password=a=b=',
+					'>CLIENT:ENV,flag',
+					'>CLIENT:ENV,END',
+					'>CLIENT:REAUTH,7,2',
+					'>CLIENT:ENV,username=uuid',
+					'>CLIENT:ENV,END',
+					'',
+				].join('\r\n'),
+			);
+			const [clientId, keyId, env] = (await connect) as [
+				number,
+				number,
+				ClientEnv,
+			];
+			expect([clientId, keyId]).to.deep.equal([7, 1]);
+			expect(env.get('username')).to.equal('uuid');
+			// Only split on the first '='
+			expect(env.get('password')).to.equal('a=b=');
+			expect(env.get('flag')).to.equal('');
+			expect(env.get('missing')).to.equal(undefined);
+			const [reauthClientId, reauthKeyId, reauthEnv] = (await reauth) as [
+				number,
+				number,
+				ClientEnv,
+			];
+			expect([reauthClientId, reauthKeyId]).to.deep.equal([7, 2]);
+			expect(reauthEnv.get('username')).to.equal('uuid');
+			expect(reauthEnv.get('password')).to.equal(undefined);
+		});
+
+		it('should not give a value for a key that appears more than once', async () => {
+			const connect = nextEvent(manager, 'client:connect');
+			// With env-filter above 0 the client's peer info comes first, and can use any key
+			connection.write(
+				[
+					'>CLIENT:CONNECT,7,1',
+					'>CLIENT:ENV,username=other',
+					'>CLIENT:ENV,password=other',
+					'>CLIENT:ENV,__proto__=x',
+					'>CLIENT:ENV,username=uuid',
+					'>CLIENT:ENV,password=key',
+					'>CLIENT:ENV,END',
+					'',
+				].join('\r\n'),
+			);
+			const [, , env] = (await connect) as [number, number, ClientEnv];
+			expect(env.get('username')).to.equal(undefined);
+			expect(env.count('username')).to.equal(2);
+			expect(env.get('password')).to.equal(undefined);
+			expect(env.count('password')).to.equal(2);
+			expect(env.get('__proto__')).to.equal('x');
+		});
+
+		it('should emit ADDRESS, which has no env, and DISCONNECT notifications', async () => {
+			const address = nextEvent(manager, 'client:address');
+			const disconnect = nextEvent(manager, 'client:disconnect');
+			connection.write(
+				[
+					'>CLIENT:ADDRESS,7,100.64.0.5,1',
+					'>CLIENT:DISCONNECT,7',
+					'>CLIENT:ENV,bytes_received=10',
+					'>CLIENT:ENV,time_duration=60',
+					'>CLIENT:ENV,END',
+					'',
+				].join('\r\n'),
+			);
+			expect(await address).to.deep.equal([7, '100.64.0.5', true]);
+			const [clientId, env] = (await disconnect) as [number, ClientEnv];
+			expect(clientId).to.equal(7);
+			expect(env.get('bytes_received')).to.equal('10');
+			expect(env.get('time_duration')).to.equal('60');
+		});
+
+		it('should drop an unfinished notification when the next one starts', async () => {
+			const connects: unknown[] = [];
+			manager.on('client:connect', (id) => {
+				connects.push(id);
+			});
+			const warning = nextEvent(manager, 'log');
+			const established = nextEvent(manager, 'client:established');
+			connection.write(
+				[
+					'>CLIENT:CONNECT,7,1',
+					'>CLIENT:ENV,username=uuid',
+					'>CLIENT:ESTABLISHED,8',
+					'>CLIENT:ENV,END',
+					'',
+				].join('\r\n'),
+			);
+			expect(await warning).to.deep.equal([
+				'warning',
+				'dropping an unfinished >CLIENT:CONNECT notification',
+			]);
+			const [clientId] = await established;
+			expect(clientId).to.equal(8);
+			expect(connects).to.deep.equal([]);
+		});
+
+		it('should ignore client notifications with invalid ids', async () => {
+			const warnings: unknown[] = [];
+			manager.on('log', (level, message) => {
+				warnings.push([level, message]);
+			});
+			const connects: unknown[] = [];
+			manager.on('client:connect', (...args) => {
+				connects.push(args);
+			});
+			const established = nextEvent(manager, 'client:established');
+			connection.write(
+				[
+					'>CLIENT:CONNECT,-1,1',
+					'>CLIENT:ENV,END',
+					'>CLIENT:CONNECT,7,x',
+					'>CLIENT:ENV,END',
+					'>CLIENT:ESTABLISHED,8',
+					'>CLIENT:ENV,END',
+					'',
+				].join('\r\n'),
+			);
+			await established;
+			expect(connects).to.deep.equal([]);
+			expect(warnings).to.deep.equal([
+				['warning', 'ignoring >CLIENT:CONNECT with an invalid client id: -1'],
+				[
+					'warning',
+					'ignoring >CLIENT:CONNECT with an invalid key id: client_id=7 key_id=x',
+				],
+			]);
+		});
+
+		it('should ignore address and bytecount notifications with invalid fields', async () => {
+			const warnings: unknown[] = [];
+			manager.on('log', (level, message) => {
+				warnings.push([level, message]);
+			});
+			const received: unknown[] = [];
+			manager.on('client:address', (...args) => {
+				received.push(args);
+			});
+			manager.on('client:bytecount', (...args) => {
+				received.push(args);
+			});
+			const invalid = [
+				'>CLIENT:ADDRESS,x,100.64.0.5,1',
+				'>CLIENT:ADDRESS,7,,1',
+				'>CLIENT:ADDRESS,7,100.64.0.5,2',
+				'>CLIENT:ADDRESS,7,100.64.0.5',
+				'>BYTECOUNT_CLI:x,100,200',
+				'>BYTECOUNT_CLI:7,100x,200',
+				'>BYTECOUNT_CLI:7,100,',
+				'>BYTECOUNT_CLI:7,100',
+			];
+			const established = nextEvent(manager, 'client:established');
+			connection.write(
+				[
+					...invalid,
+					'>CLIENT:ADDRESS,7,100.64.0.5,1',
+					'>BYTECOUNT_CLI:7,100,200',
+					'>CLIENT:ESTABLISHED,8',
+					'>CLIENT:ENV,END',
+					'',
+				].join('\r\n'),
+			);
+			await established;
+			expect(received).to.deep.equal([
+				[7, '100.64.0.5', true],
+				[7, { bytes_received: 100, bytes_sent: 200 }],
+			]);
+			expect(warnings).to.deep.equal(
+				invalid.map((line) => [
+					'warning',
+					`ignoring an invalid notification: ${line}`,
+				]),
+			);
+		});
+
+		for (const [field, index, value] of [
+			['virtual address', 3, '100.64.0'],
+			['received byte count', 5, '1x'],
+			['sent byte count', 6, ''],
+			['client id', 10, '-1'],
+		] as const) {
+			it(`should reject a reply to status with an invalid ${field}`, async () => {
+				const fields = [
+					'CLIENT_LIST',
+					'uuid1',
+					'10.0.0.1:1234',
+					'100.64.0.5',
+					'',
+					'100',
+					'200',
+					'2026-12-21 11:59:59',
+					'1766318399',
+					'uuid1',
+					'3',
+					'0',
+					'AES-256-GCM',
+				];
+				fields[index] = value;
+				const line = fields.join('\t');
+				const error = manager.status().then(
+					() => undefined,
+					(err: Error) => err.message,
+				);
+				expect(await nextCommand()).to.equal('status 3');
+				connection.write(`${line}\r\nEND\r\n`);
+				expect(await error).to.equal(`unexpected status line: ${line}`);
+			});
+		}
+
+		it('should redact passwords from the data it emits', async () => {
+			const lines: string[] = [];
+			manager.on('manager:data', (line) => {
+				lines.push(line);
+			});
+			const connect = nextEvent(manager, 'client:connect');
+			connection.write(
+				'>CLIENT:CONNECT,7,1\r\n>CLIENT:ENV,password=secret\r\n>CLIENT:ENV,END\r\n',
+			);
+			const [, , env] = (await connect) as [number, number, ClientEnv];
+			expect(env.get('password')).to.equal('secret');
+			expect(lines).to.deep.equal([
+				'>CLIENT:CONNECT,7,1',
+				'>CLIENT:ENV,password=[redacted]',
+				'>CLIENT:ENV,END',
+			]);
+		});
+
+		it('should list the clients in the reply to status, in order with earlier replies and the notifications around it', async () => {
+			const order: string[] = [];
+			const lastDisconnect = Promise.withResolvers<undefined>();
+			manager.on('client:disconnect', (clientId) => {
+				order.push(`disconnect ${clientId}`);
+				if (clientId === 6) {
+					lastDisconnect.resolve(undefined);
+				}
+			});
+			const bytecount = manager.exec('bytecount 60');
+			const status = manager.status((clients) => {
+				order.push(`status ${clients.length}`);
+			});
+			expect(await nextCommand()).to.equal('bytecount 60');
+			expect(await nextCommand()).to.equal('status 3');
+			const row = (...fields: string[]) => fields.join('\t');
+			connection.write(
+				[
+					'SUCCESS: bytecount interval changed',
+					'>CLIENT:DISCONNECT,5',
+					'>CLIENT:ENV,END',
+					row('TITLE', 'OpenVPN 2.6.14'),
+					row('TIME', '2026-12-21 12:00:00', '1766318400'),
+					row(
+						'HEADER',
+						'CLIENT_LIST',
+						'Common Name',
+						'Real Address',
+						'Virtual Address',
+						'Virtual IPv6 Address',
+						'Bytes Received',
+						'Bytes Sent',
+						'Connected Since',
+						'Connected Since (time_t)',
+						'Username',
+						'Client ID',
+						'Peer ID',
+						'Data Channel Cipher',
+					),
+					row(
+						'CLIENT_LIST',
+						'uuid1',
+						'10.0.0.1:1234',
+						'100.64.0.5',
+						'',
+						'100',
+						'200',
+						'2026-12-21 11:00:00',
+						'1766314800',
+						'uuid1',
+						'3',
+						'0',
+						'AES-256-GCM',
+					),
+					row(
+						'CLIENT_LIST',
+						'UNDEF',
+						'10.0.0.2:1234',
+						'',
+						'',
+						'10',
+						'20',
+						'2026-12-21 11:59:59',
+						'1766318399',
+						'UNDEF',
+						'4',
+						'1',
+						'AES-256-GCM',
+					),
+					row('HEADER', 'ROUTING_TABLE', 'Virtual Address', 'Common Name'),
+					row('ROUTING_TABLE', '100.64.0.5', 'uuid1', '10.0.0.1:1234'),
+					row('GLOBAL_STATS', 'Max bcast/mcast queue length', '0'),
+					'END',
+					'>CLIENT:DISCONNECT,6',
+					'>CLIENT:ENV,END',
+					'',
+				].join('\r\n'),
+			);
+			await bytecount;
+			await lastDisconnect.promise;
+			// The status reply is handled as soon as it's read, before the notification after it
+			expect(order).to.deep.equal(['disconnect 5', 'status 2', 'disconnect 6']);
+			expect(await status).to.deep.equal([
+				{
+					clientId: 3,
+					commonName: 'uuid1',
+					virtualAddress: '100.64.0.5',
+					bytesReceived: 100,
+					bytesSent: 200,
+					username: 'uuid1',
+				},
+				{
+					clientId: 4,
+					commonName: 'UNDEF',
+					virtualAddress: '',
+					bytesReceived: 10,
+					bytesSent: 20,
+					username: 'UNDEF',
+				},
+			]);
+			// The queue is back to single line replies
+			const later = manager.exec('bytecount 60');
+			expect(await nextCommand()).to.equal('bytecount 60');
+			connection.write('SUCCESS: bytecount interval changed\r\n');
+			expect(await later).to.equal('SUCCESS: bytecount interval changed');
+		});
+
+		it('should kill a client by its id', async () => {
+			const kill = manager.killClientId(7);
+			expect(await nextCommand()).to.equal('client-kill 7');
+			connection.write('SUCCESS: client-kill command succeeded\r\n');
+			await kill;
 		});
 
 		it("should keep a timed-out command's place so its late reply isn't taken by the next", async () => {
@@ -377,7 +729,7 @@ export default () => {
 				'>STATE:1700000001,CONNECTED,SUCCESS,100.64.0.1,,,,\r\n',
 			);
 			await release;
-			expect(manager.listenerCount('manager:data')).to.equal(1);
+			expect(manager.listenerCount('manager:data')).to.equal(0);
 			expect(manager.listenerCount('manager:close')).to.equal(0);
 		});
 

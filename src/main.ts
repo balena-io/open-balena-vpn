@@ -19,14 +19,12 @@ import { metrics } from '@balena/node-metrics-gatherer';
 import express from 'express';
 
 import { sdk } from './init-instrumentation.ts';
-import { apiServer } from './api.ts';
 import proxyWorker from './proxy-worker.ts';
 import { VpnWorker } from './vpn-worker.ts';
 import { getLogger, toggleVerbose, VERSION } from './utils/index.ts';
 import {
 	SIGTERM_DRAIN_TIMEOUT_MS,
 	TRUST_PROXY,
-	VPN_API_PORT,
 	VPN_HAPROXY_SOCKET,
 	VPN_INSTANCE_COUNT,
 	VPN_SERVICE_ADDRESS,
@@ -46,6 +44,7 @@ import {
 import { Sentry } from './utils/errors.ts';
 import { service } from './utils/service.ts';
 import { drainAll, flushAll } from './utils/shutdown.ts';
+import { DeviceSessions } from './utils/device-sessions.ts';
 
 const masterLogger = getLogger('master');
 
@@ -114,16 +113,14 @@ try {
 		`registered as service instance with id=${serviceId} ipAddress=${VPN_SERVICE_ADDRESS}`,
 	);
 
-	serviceLogger.info('spawning vpn authentication api server...');
-	const api = apiServer(serviceId);
-	await new Promise<void>((resolve) => api.listen(VPN_API_PORT, resolve));
+	const devices = new DeviceSessions(serviceId, getLogger('vpn', serviceId));
 	serviceLogger.info(
 		`starting ${VPN_INSTANCE_COUNT} openvpn instance${
 			VPN_INSTANCE_COUNT > 1 ? 's' : ''
 		}`,
 	);
 	for (let instanceId = 1; instanceId <= VPN_INSTANCE_COUNT; instanceId++) {
-		const vpnWorker = new VpnWorker(instanceId, serviceId);
+		const vpnWorker = new VpnWorker(instanceId, serviceId, devices);
 		vpnWorkers.push(vpnWorker);
 		void vpnWorker.start();
 	}
