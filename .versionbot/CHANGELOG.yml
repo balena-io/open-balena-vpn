@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update dependency balena-sdk to v23.4.1
+      hash: f9628d03bebaa971c3ac1978e6eb18da929b7169
+      body: |
+        Update balena-sdk from 23.4.0 to 23.4.1
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.8.1
+  title: ""
+  date: 2026-12-26T01:17:01.504Z
+- commits:
     - subject: Flush Sentry and OpenTelemetry before exiting
       hash: 554416c8c6d3b3f3ae2f1893b17207f14f00c056
       body: >
