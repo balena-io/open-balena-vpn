@@ -1,4 +1,18 @@
 - commits:
+    - subject: Remove the unused `sshproxy` binary from the image
+      hash: 3e2e6acfbf94ac551d29426b23edae8d8b1befd3
+      body: |
+        Nothing in this repo runs it, so there is no need to download it at
+        build time or ship it in the image.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+  version: 12.8.3
+  title: ""
+  date: 2026-12-27T14:36:03.798Z
+- commits:
     - subject: Update dependency lint-staged to v17.7.1
       hash: 79258ccf83de2203f8a81c9b8f7a2e232ca5368a
       body: |
