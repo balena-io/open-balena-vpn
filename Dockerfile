@@ -143,18 +143,6 @@ RUN eget natrontech/openvpn-exporter \
     --file "openvpn-exporter-linux-*" --to "/usr/local/bin/openvpn-exporter"
 
 ########################################################
-# Sshproxy
-########################################################
-
-FROM eget-builder AS sshproxy
-
-# renovate: datasource=github-releases depName=balena-io/sshproxy
-ARG SSHPROXY_TAG=1.4.1
-
-RUN eget balena-io/sshproxy --tag v${SSHPROXY_TAG} \
-	--asset ".tar.gz" --file "*" --to "/usr/local/bin/"
-
-########################################################
 # Libnss-openvpn
 ########################################################
 
@@ -181,7 +169,6 @@ ENV UV_THREADPOOL_SIZE=128
 COPY --from=node-exporter /usr/local/bin/node_exporter /usr/local/bin/
 COPY --from=process-exporter /usr/local/bin/process-exporter /usr/local/bin/
 COPY --from=openvpn-exporter /usr/local/bin/openvpn-exporter /usr/local/bin/
-COPY --from=sshproxy /usr/local/bin/* /usr/local/bin/
 COPY --from=libnss-openvpn /opt/ /
 
 # https://docs.renovatebot.com/modules/datasource/repology/
