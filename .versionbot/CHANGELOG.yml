@@ -1,4 +1,17 @@
 - commits:
+    - subject: Lock file maintenance
+      hash: b38ef6280f8b65e9e95242dc262d7455395feffa
+      body: |
+        Update 
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.8.4
+  title: ""
+  date: 2026-12-28T01:19:13.203Z
+- commits:
     - subject: Remove the unused `sshproxy` binary from the image
       hash: 3e2e6acfbf94ac551d29426b23edae8d8b1befd3
       body: |
