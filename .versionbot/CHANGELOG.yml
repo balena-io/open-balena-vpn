@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update rust:1-trixie Docker digest to 6590ddf
+      hash: 8c4ba09a21c9b0d1902faef41170ea60d97a67bd
+      body: |
+        Update rust
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.8.6
+  title: ""
+  date: 2026-12-28T23:13:26.431Z
+- commits:
     - subject: Update mockttp to 4.6.5
       hash: 76e50310297d59668c17edacaa95f28af57f6190
       body: |
