@@ -1,4 +1,19 @@
 - commits:
+    - subject: Update mockttp to 4.6.5
+      hash: 76e50310297d59668c17edacaa95f28af57f6190
+      body: |
+        `getJson` now returns `Promise<R | undefined>`, so the casts on its
+        result fail `non-nullable-type-assertion-style`. Pass the body type to
+        `getJson` and assert it is defined instead.
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: Pagan Gazzard
+      nested: []
+  version: 12.8.5
+  title: ""
+  date: 2026-12-28T01:43:34.626Z
+- commits:
     - subject: Lock file maintenance
       hash: b38ef6280f8b65e9e95242dc262d7455395feffa
       body: |
