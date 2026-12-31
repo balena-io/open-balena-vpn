@@ -16,6 +16,7 @@
 */
 
 import 'mocha';
+import { metrics } from '@balena/node-metrics-gatherer';
 import { expect } from 'chai';
 import { once } from 'node:events';
 import net from 'node:net';
@@ -24,6 +25,7 @@ import { setTimeout } from 'node:timers/promises';
 
 import { DeviceSessions } from '../src/utils/device-sessions.ts';
 import { getLogger } from '../src/utils/index.ts';
+import { Metrics, observeSessionBitrates } from '../src/utils/metrics.ts';
 import { Netmask } from '../src/utils/netmask.ts';
 import { VpnManager } from '../src/utils/openvpn.ts';
 import { VpnClients } from '../src/vpn-clients.ts';
@@ -71,6 +73,19 @@ const notification = (header: string, env: Record<string, string> = {}) =>
 		'>CLIENT:ENV,END',
 		'',
 	].join('\r\n');
+
+/** The value of a counter or gauge, or of a histogram's `_count` or `_sum` */
+const metricValue = async (
+	name: string,
+	suffix: '' | '_count' | '_sum' = '',
+) => {
+	const values = (await metrics.getMetric(name)?.get())?.values ?? [];
+	const sample = values.find(
+		(value) =>
+			('metricName' in value ? value.metricName : name) === `${name}${suffix}`,
+	);
+	return sample?.value ?? 0;
+};
 
 export default () => {
 	describe('VpnClients', function () {
@@ -628,6 +643,163 @@ export default () => {
 				[uuid, true],
 				[uuid, false],
 			]);
+		});
+
+		describe('session metrics', () => {
+			beforeEach(() => {
+				// Drop any bitrate samples and values left by earlier tests
+				observeSessionBitrates();
+				metrics.reset();
+			});
+
+			/** Authorises a client and connects it */
+			const connectClient = async (clientId: number, uuid: string) => {
+				await mockAuth(uuid, 200);
+				connection.write(
+					notification(`CONNECT,${clientId},0`, {
+						username: uuid,
+						password: 'key',
+					}),
+				);
+				await answer(`client-auth-nt ${clientId} 0`);
+				connection.write(
+					notification(`ESTABLISHED,${clientId}`, { username: uuid }),
+				);
+				await expectNoCommand(0);
+			};
+
+			const disconnectClient = async (
+				clientId: number,
+				env?: Record<string, string>,
+			) => {
+				connection.write(notification(`DISCONNECT,${clientId}`, env));
+				await expectNoCommand(0);
+			};
+
+			const byteCount = async (
+				clientId: number,
+				received: number,
+				sent: number,
+			) => {
+				connection.write(`>BYTECOUNT_CLI:${clientId},${received},${sent}\r\n`);
+				await expectNoCommand(0);
+			};
+
+			const bytes = async () => [
+				await metricValue(Metrics.RxBytes),
+				await metricValue(Metrics.TxBytes),
+			];
+
+			const devices = async () => [
+				await metricValue(Metrics.OnlineDevices),
+				await metricValue(Metrics.TotalDevices),
+			];
+
+			it('should count a device as online once, and each of its sessions in the total', async () => {
+				const uuid = nextUuid();
+				await connectClient(80, uuid);
+				await connectClient(81, uuid);
+				expect(await devices()).to.deep.equal([1, 2]);
+
+				await disconnectClient(80);
+				expect(await devices()).to.deep.equal([1, 2]);
+
+				await disconnectClient(81);
+				expect(await devices()).to.deep.equal([0, 2]);
+			});
+
+			it("should count a session's bytes once, from its bytecounts and then its disconnect", async () => {
+				await connectClient(82, nextUuid());
+				await byteCount(82, 100, 200);
+				expect(await bytes()).to.deep.equal([100, 200]);
+				await byteCount(82, 150, 260);
+				expect(await bytes()).to.deep.equal([150, 260]);
+
+				await disconnectClient(82, {
+					bytes_received: '180',
+					bytes_sent: '300',
+				});
+				expect(await bytes()).to.deep.equal([180, 300]);
+			});
+
+			it('should record how long a session lasted when it disconnects', async () => {
+				await connectClient(83, nextUuid());
+				await disconnectClient(83, { time_duration: '30' });
+
+				expect(await metricValue(Metrics.SessionDuration, '_count')).to.equal(
+					1,
+				);
+				expect(await metricValue(Metrics.SessionDuration, '_sum')).to.equal(30);
+			});
+
+			it("should record a device's average bitrate across its sessions", async () => {
+				const uuid = nextUuid();
+				const [start] = process.hrtime();
+				await connectClient(84, uuid);
+				await connectClient(87, uuid);
+				// Bitrates are measured over whole seconds, so this is at least 2 of them
+				await setTimeout(2100);
+				await byteCount(84, 1000, 2000);
+				await byteCount(87, 1000, 2000);
+				const elapsed = process.hrtime()[0] - start;
+
+				observeSessionBitrates();
+
+				expect(await metricValue(Metrics.SessionRxBitrate, '_count')).to.equal(
+					1,
+				);
+				expect(await metricValue(Metrics.SessionTxBitrate, '_count')).to.equal(
+					1,
+				);
+				const rx = await metricValue(Metrics.SessionRxBitrate, '_sum');
+				// The average of the two, each being 8000 bits over 2 to `elapsed` seconds
+				expect(rx)
+					.to.be.at.least(8000 / elapsed)
+					.and.at.most(4000);
+				expect(await metricValue(Metrics.SessionTxBitrate, '_sum')).to.equal(
+					2 * rx,
+				);
+			});
+
+			it('should count only the later bytes of a session whose ESTABLISHED was lost', async () => {
+				const uuid = nextUuid();
+				await mockAuth(uuid, 200);
+				connection.write(
+					notification('CONNECT,88,0', { username: uuid, password: 'key' }),
+				);
+				await answer('client-auth-nt 88 0');
+				// Until the reply has been read, reconciling would send the decision again
+				await expectNoCommand(0);
+				clients.reconcile([
+					{
+						...listed(88, uuid, '100.64.0.88'),
+						bytesReceived: 100,
+						bytesSent: 200,
+					},
+				]);
+
+				await byteCount(88, 150, 260);
+
+				expect(await bytes()).to.deep.equal([50, 60]);
+			});
+
+			it('should count rejected credentials as auth failures, but not API errors', async () => {
+				const rejected = nextUuid();
+				await mockAuth(rejected, 401);
+				const failed = nextUuid();
+				await mockAuth(failed, 500);
+
+				connection.write(
+					notification('CONNECT,85,0', { username: rejected, password: 'key' }),
+				);
+				await answer('client-deny 85 0 "auth failed"');
+				connection.write(
+					notification('CONNECT,86,0', { username: failed, password: 'key' }),
+				);
+				await answer('client-deny 86 0 "auth failed"');
+
+				expect(await metricValue(Metrics.AuthFailures)).to.equal(1);
+			});
 		});
 	});
 };

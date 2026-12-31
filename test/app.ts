@@ -36,6 +36,7 @@ import { service } from '../src/utils/service.ts';
 import { VpnManager } from '../src/utils/openvpn.ts';
 import { DeviceSessions } from '../src/utils/device-sessions.ts';
 import { getLogger } from '../src/utils/index.ts';
+import { HAProxy, isServerReady } from '../src/utils/haproxy.ts';
 import { Netmask } from '../src/utils/netmask.ts';
 
 import proxyWorker from '../src/proxy-worker.ts';
@@ -45,6 +46,7 @@ import {
 	VPN_BASE_IP,
 	VPN_BASE_MASK,
 	VPN_BASE_PORT,
+	VPN_HAPROXY_SOCKET,
 	VPN_INSTANCE_SUBNET_BITMASK,
 } from '../src/utils/config.ts';
 import { optionalVar } from '@balena/env-parsing';
@@ -112,6 +114,38 @@ after(async () => {
 	vpnWorker?.stop();
 });
 
+// Registers the mock rule and waits for it to be active before returning,
+// since (unlike nock) mockttp rule registration is asynchronous - the
+// caller must await this before triggering the real openvpn event that
+// will hit it. Returns a thunk rather than the event promise itself,
+// since returning a promise directly from an async function makes the
+// caller's `await` chain onto it too - which would block here, before
+// the real event that resolves it has even been triggered.
+async function prepareEvent(
+	name: string,
+	uuid: string,
+): Promise<() => Promise<Record<string, unknown>>> {
+	let resolveEvent!: (body: Record<string, unknown>) => void;
+	const eventPromise = new Promise<Record<string, unknown>>((resolve) => {
+		resolveEvent = resolve;
+	});
+
+	await mockApi
+		.forPost(`/services/vpn/client-${name}`)
+		.forHostname(apiHostname)
+		.matching(async (req) =>
+			new RegExp(`"uuids":.*"${uuid}"`).test((await req.body.getText()) ?? ''),
+		)
+		.once()
+		.thenCallback(async (req) => {
+			expectTraceParent(req.headers);
+			resolveEvent((await req.body.getJson<Record<string, unknown>>())!);
+			return { statusCode: 200, body: 'OK' };
+		});
+
+	return () => eventPromise;
+}
+
 describe('vpn worker', function () {
 	this.timeout(30 * 1000);
 
@@ -164,37 +198,6 @@ describe('tunnel worker', () =>
 describe('VPN Events', function () {
 	this.timeout(30 * 1000);
 
-	// Registers the mock rule and waits for it to be active before returning,
-	// since (unlike nock) mockttp rule registration is asynchronous - the
-	// caller must await this before triggering the real openvpn event that
-	// will hit it. Returns a thunk rather than the event promise itself,
-	// since returning a promise directly from an async function makes the
-	// caller's `await` chain onto it too - which would block here, before
-	// the real event that resolves it has even been triggered.
-	async function prepareEvent(
-		name: string,
-	): Promise<() => Promise<Record<string, unknown>>> {
-		let resolveEvent!: (body: Record<string, unknown>) => void;
-		const eventPromise = new Promise<Record<string, unknown>>((resolve) => {
-			resolveEvent = resolve;
-		});
-
-		await mockApi
-			.forPost(`/services/vpn/client-${name}`)
-			.forHostname(apiHostname)
-			.matching(async (req) =>
-				/"uuids":.*"0{31}2"/.test((await req.body.getText()) ?? ''),
-			)
-			.once()
-			.thenCallback(async (req) => {
-				expectTraceParent(req.headers);
-				resolveEvent((await req.body.getJson<Record<string, unknown>>())!);
-				return { statusCode: 200, body: 'OK' };
-			});
-
-		return () => eventPromise;
-	}
-
 	before(async () => {
 		await mockApi
 			.forGet(`/services/vpn/auth/${user2}`)
@@ -213,13 +216,13 @@ describe('VPN Events', function () {
 	it('should send a client-connect event', async function () {
 		this.client = vpnClient.create(vpnDefaultOpts);
 		this.client.authenticate(user2, 'pass');
-		const getEvent = await prepareEvent('connect');
+		const getEvent = await prepareEvent('connect', user2);
 		await this.client.connect();
 		verifyEvent(await getEvent());
 	});
 
 	it('should send a client-disconnect event', async function () {
-		const getEvent = await prepareEvent('disconnect');
+		const getEvent = await prepareEvent('disconnect', user2);
 		await this.client.disconnect();
 		verifyEvent(await getEvent());
 	});
@@ -679,6 +682,39 @@ describe('orphaned openvpn', function () {
 // Last, as the worker doesn't run openvpn any more after this
 describe('vpn worker drain', function () {
 	this.timeout(30 * 1000);
+
+	it('should disconnect its clients and report them as disconnected', async () => {
+		const user7 = '00000000000000000000000000000007';
+		await mockApi
+			.forGet(`/services/vpn/auth/${user7}`)
+			.forHostname(apiHostname)
+			.once()
+			.thenReply(200, 'OK');
+		const getConnect = await prepareEvent('connect', user7);
+		const getDisconnect = await prepareEvent('disconnect', user7);
+		const client = vpnClient.create(vpnDefaultOpts);
+		client.authenticate(user7, 'pass');
+		// Outside the try, as disconnect() never settles if openvpn has already exited
+		await client.connect();
+		try {
+			// Reported first, as a disconnect before then could replace the connect report
+			await getConnect();
+
+			await vpnWorker.drain();
+
+			// drain() carries on if haproxy refuses, so check that it didn't
+			const state = await new HAProxy(VPN_HAPROXY_SOCKET).getServerState(
+				vpnWorker.haproxyServer,
+			);
+			expect(isServerReady(state!)).to.equal(false);
+			expect(await getDisconnect())
+				.to.have.property('serviceId')
+				.that.equals(instance.getId());
+			expect(vpnWorker['clients']!.clientIds()).to.deep.equal([]);
+		} finally {
+			await client.disconnect();
+		}
+	});
 
 	it('should not restart openvpn once drained', async () => {
 		await vpnWorker.drain();
