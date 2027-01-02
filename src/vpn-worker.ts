@@ -15,7 +15,6 @@
 	along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { metrics } from '@balena/node-metrics-gatherer';
 import { EventEmitter } from 'node:events';
 import { setTimeout } from 'timers/promises';
 import type winston from 'winston';
@@ -32,28 +31,16 @@ import {
 } from './utils/config.ts';
 
 import { getLogger, isVerbose } from './utils/index.ts';
-import {
-	VpnManager,
-	type ManagementAddress,
-	type VpnClientBytecountData,
-} from './utils/openvpn.ts';
+import { VpnManager, type ManagementAddress } from './utils/openvpn.ts';
 import { Netmask } from './utils/netmask.ts';
-import { Metrics, recordSessionBitrate } from './utils/metrics.ts';
 import { HAProxy } from './utils/haproxy.ts';
+import type { DeviceSessions } from './utils/device-sessions.ts';
+import { VpnClients } from './vpn-clients.ts';
 
 const getInstanceSubnet = (instanceId: number) => {
 	const network = new Netmask(VPN_BASE_IP, VPN_BASE_MASK);
 	return network.split(VPN_INSTANCE_SUBNET_BITMASK)[instanceId - 1];
 };
-
-/**
- * This "flattens" a string. It instantiates it in its own memory and removes references
- * to other strings, eg in the case of a substring it is stored as a reference into that
- * larger string and will block garbage collection of that larger string by default.
- * Usually that is more performant as substrings will usually be short lived but in the
- * case of a long lived substring it can result in unnecessary memory usage.
- */
-const flatstr = (s: string): string => Buffer.from(s).toString();
 
 // Only root can use this directory, as the management interface carries every device's credentials
 const MANAGEMENT_SOCKET_DIR = '/run/openvpn-management';
@@ -62,13 +49,6 @@ const MANAGEMENT_SOCKET_DIR = '/run/openvpn-management';
 const RESTART_DELAY = 1000;
 // How many times to try registering with haproxy, RESTART_DELAY apart, before restarting openvpn
 const HAPROXY_REGISTER_ATTEMPTS = 5;
-
-interface ClientEntry {
-	uuid: string;
-	ts: number;
-	bytes_received: number;
-	bytes_sent: number;
-}
 
 /**
  * Runs one openvpn instance and restarts it whenever it exits, until the worker is drained or
@@ -82,11 +62,9 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 	private readonly management: ManagementAddress;
 	/** This instance's haproxy server, as `<backend>/<server>` */
 	public readonly haproxyServer: string;
-	private readonly clientCache = new Map<number, ClientEntry>();
-	// openvpn is not started with --management-client-auth so it never sends >CLIENT:DISCONNECT, which
-	// means we have to work out ourselves when a client is gone in order to remove it from the cache
-	private readonly clientIdsByUuid = new Map<string, number>();
+	private readonly devices: DeviceSessions;
 	private vpn: VpnManager | undefined;
+	private clients: VpnClients | undefined;
 	private running = false;
 	private stopping = false;
 	private draining: Promise<void> | undefined;
@@ -94,8 +72,9 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 	// Aborted when draining starts, to stop an in-progress registration from delaying the drain
 	private readonly drainController = new AbortController();
 
-	constructor(instanceId: number, serviceId: number) {
+	constructor(instanceId: number, serviceId: number, devices: DeviceSessions) {
 		super();
+		this.devices = devices;
 		this.instanceId = instanceId;
 		this.serviceId = serviceId;
 		this.logger = getLogger('vpn', serviceId, instanceId);
@@ -111,19 +90,6 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 	 * logged and retried rather than thrown.
 	 */
 	public async start() {
-		if (VPN_BYTECOUNT_INTERVAL > 0) {
-			// openvpn sends a >BYTECOUNT_CLI for every connected client each interval, which advances `ts`,
-			// so a client that has missed several in a row has disconnected and can be removed
-			const staleAfterSeconds = VPN_BYTECOUNT_INTERVAL * 3;
-			setInterval(() => {
-				const now = process.hrtime()[0];
-				for (const [clientId, { ts }] of this.clientCache) {
-					if (now - ts > staleAfterSeconds) {
-						this.removeClient(clientId);
-					}
-				}
-			}, VPN_BYTECOUNT_INTERVAL * 1000).unref();
-		}
 		const started = new Promise<void>((resolve) => {
 			this.once('started', resolve);
 		});
@@ -165,6 +131,13 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 				VPN_GATEWAY,
 			);
 			this.vpn = vpn;
+			const clients = new VpnClients(
+				vpn,
+				this.instanceId,
+				this.devices,
+				this.logger,
+			);
+			this.clients = clients;
 			// Aborted once openvpn has exited, to stop registering a dead openvpn with haproxy
 			const exitController = new AbortController();
 			const exited = new Promise<string>((resolve) => {
@@ -193,7 +166,7 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 					this.logger.crit(msg);
 				}
 			};
-			const starting = this.startVpn(vpn, exitController.signal);
+			const starting = this.startVpn(vpn, clients, exitController.signal);
 			try {
 				const exitedWhileStarting = await Promise.race([
 					starting.then(() => undefined),
@@ -217,11 +190,12 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 			// but is still running
 			this.running = false;
 			vpn.removeAllListeners();
-			vpn.disconnect();
+			void vpn.disconnect();
 			vpn.stop();
 			this.vpn = undefined;
-			this.clientCache.clear();
-			this.clientIdsByUuid.clear();
+			// Its clients have gone with it
+			clients.close();
+			this.clients = undefined;
 			if (!this.stopping) {
 				this.logger.notice(`restarting openvpn in ${RESTART_DELAY}ms`);
 				await setTimeout(RESTART_DELAY);
@@ -233,7 +207,11 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 	 * Resolves with whether openvpn was started and registered with haproxy, which it isn't if the
 	 * worker was drained or stopped meanwhile, or openvpn exited (`exitSignal`) while registering
 	 */
-	private async startVpn(vpn: VpnManager, exitSignal: AbortSignal) {
+	private async startVpn(
+		vpn: VpnManager,
+		clients: VpnClients,
+		exitSignal: AbortSignal,
+	) {
 		this.logger.notice('starting...');
 		await vpn.start();
 		this.logger.info(`openvpn process (pid=${vpn.pid()}) started`);
@@ -242,11 +220,28 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 			vpn.stop();
 			return false;
 		}
-		// connect to vpn management console, setup bytecount reporting, then release management hold
+		// connect to vpn management console, setup client notifications and bytecount reporting, then
+		// release management hold
 		await vpn.connect();
+		await vpn.enableClientEnvFilter();
 		await vpn.enableBytecountReporting(VPN_BYTECOUNT_INTERVAL);
 		await vpn.releaseHold();
 		this.logger.info(`management hold released, openvpn initialised`);
+		clients.watchConnection(() => {
+			if (this.stopping) {
+				// Restarting would disconnect every client at once, rather than drain them, so keep
+				// trying until the drain ends, as disconnects aren't reported until it has reconnected
+				this.logger.crit(
+					'could not reconnect to the management interface while draining, still trying',
+				);
+				return true;
+			}
+			this.logger.crit(
+				'could not reconnect to the management interface, stopping openvpn to restart it',
+			);
+			vpn.stop();
+			return false;
+		});
 		if (this.stopping) {
 			// Draining started meanwhile, so the haproxy server must stay in drain mode
 			return false;
@@ -328,73 +323,6 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 				this.logger.log(level, message);
 			}
 		});
-
-		vpn.on('client:established', (clientId, data) => {
-			this.logger.info(
-				`connection established with client_id=${clientId} uuid=${data.common_name}`,
-			);
-			// We need to flatten the uuid because otherwise it's a sliced string and keeps the
-			// original, rather large, string in memory forever
-			const uuid = flatstr(data.common_name);
-			// Without --duplicate-cn openvpn disconnects any existing client with the same common name
-			// when a new one connects, so a previous entry for this uuid belongs to a client that is gone
-			const previousClientId = this.clientIdsByUuid.get(uuid);
-			if (previousClientId != null) {
-				this.removeClient(previousClientId);
-			}
-			this.clientIdsByUuid.set(uuid, clientId);
-			this.clientCache.set(clientId, {
-				uuid,
-				bytes_received: 0,
-				bytes_sent: 0,
-				ts: process.hrtime()[0],
-			});
-		});
-
-		vpn.on('client:bytecount', (clientId, data) => {
-			this.writeBandwidthMetrics(clientId, data);
-		});
-	}
-
-	private removeClient(clientId: number) {
-		const clientEntry = this.clientCache.get(clientId);
-		if (clientEntry == null) {
-			return;
-		}
-		this.clientCache.delete(clientId);
-		if (this.clientIdsByUuid.get(clientEntry.uuid) === clientId) {
-			this.clientIdsByUuid.delete(clientEntry.uuid);
-		}
-	}
-
-	private writeBandwidthMetrics(
-		clientId: number,
-		data: VpnClientBytecountData,
-	) {
-		const clientEntry = this.clientCache.get(clientId);
-		if (clientEntry == null) {
-			this.logger.warning(
-				`unable to write bandwidth metrics for unknown client_id=${clientId}`,
-			);
-			return;
-		}
-		const bytesReceived = parseInt(data.bytes_received, 10);
-		const bytesSent = parseInt(data.bytes_sent, 10);
-		const rxDelta = bytesReceived - clientEntry.bytes_received;
-		const txDelta = bytesSent - clientEntry.bytes_sent;
-		const timeDelta = process.hrtime()[0] - clientEntry.ts;
-		metrics.inc(Metrics.RxBytes, rxDelta);
-		metrics.inc(Metrics.TxBytes, txDelta);
-		if (timeDelta > 0) {
-			recordSessionBitrate(
-				clientEntry.uuid,
-				(rxDelta * 8) / timeDelta,
-				(txDelta * 8) / timeDelta,
-			);
-		}
-		clientEntry.bytes_received = bytesReceived;
-		clientEntry.bytes_sent = bytesSent;
-		clientEntry.ts += timeDelta;
 	}
 
 	private async drainConnections() {
@@ -418,14 +346,8 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 		}
 
 		const { vpn } = this;
-		const uuids = Array.from(this.clientCache.values(), ({ uuid }) => uuid);
-		const clientCount = uuids.length;
-
-		if (isVerbose()) {
-			this.logger.info(
-				`clientCache: ${JSON.stringify(Object.fromEntries(this.clientCache))} clientCount: ${clientCount}`,
-			);
-		}
+		const clientIds = this.clients?.clientIds() ?? [];
+		const clientCount = clientIds.length;
 
 		if (vpn != null && clientCount > 0) {
 			this.logger.info(
@@ -438,7 +360,7 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 			this.logger.info(
 				`connection draining ${clientCount} clients, spaced by ${delayMs}ms`,
 			);
-			for (const cn of uuids) {
+			for (const clientId of clientIds) {
 				if (this.vpn !== vpn) {
 					this.logger.warning('openvpn exited while draining its clients');
 					break;
@@ -447,11 +369,11 @@ export class VpnWorker extends EventEmitter<{ started: [] }> {
 				// the overall cadence of disconnections but whilst still having error handling for it
 				void (async () => {
 					try {
-						this.logger.info(`connection draining ${cn}`);
-						await vpn.killClient(cn);
+						this.logger.info(`connection draining client_id=${clientId}`);
+						await vpn.killClientId(clientId);
 					} catch (err) {
 						this.logger.warning(
-							`${err} while killing ${cn} on worker ${this.serviceId}`,
+							`${err} while killing client_id=${clientId} on worker ${this.serviceId}`,
 						);
 					}
 				})();

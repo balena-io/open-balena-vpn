@@ -26,8 +26,8 @@ import { once } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
 import * as timers from 'node:timers';
+import { z } from 'zod';
 import {
-	VPN_API_PORT,
 	VPN_DOWNRATE,
 	VPN_UPRATE,
 	LEARN_ADDRESS_DEBUG,
@@ -37,42 +37,50 @@ import type { Netmask } from './netmask.ts';
 
 import { setTimeout } from 'node:timers/promises';
 
-export interface VpnClientUntrustedData {
-	username: string;
-}
-export interface VpnClientTrustedData {
-	common_name: string;
-}
 export interface VpnClientBytecountData {
-	/** The contents are a valid number */
-	bytes_received: string;
-	/** The contents are a valid number */
-	bytes_sent: string;
-}
-// CLIENT:CONNECT
-export interface VpnClientConnectData extends VpnClientUntrustedData {
-	password: string;
-}
-// CLIENT:ESTABLISHED
-export interface VpnClientEstablishedData
-	extends VpnClientUntrustedData, VpnClientTrustedData {}
-// CLIENT:DISCONNECT
-export interface VpnClientDisconnectData
-	extends
-		VpnClientUntrustedData,
-		Partial<VpnClientTrustedData>,
-		Partial<VpnClientBytecountData> {
-	/** The contents are a valid number */
-	time_duration: string;
+	bytes_received: number;
+	bytes_sent: number;
 }
 
-export const hasCommonName = <T extends object>(
-	data: undefined | (T & { common_name?: string }),
-): data is T & { common_name: string } => data?.common_name != null;
-export const hasDurationData = <T extends object>(
-	data: undefined | (T & { time_duration?: number }),
-): data is T & { time_duration: number } =>
-	typeof data?.time_duration === 'number';
+/**
+ * The `>CLIENT:ENV` lines of a `>CLIENT:` notification. With `env-filter` above 0 openvpn also
+ * sends a CONNECT or REAUTH client's peer info as ENV lines, and their keys only have to be
+ * alphanumeric, so a client can make any key appear more than once
+ */
+export class ClientEnv {
+	private readonly values = new Map<string, string[]>();
+
+	public add(key: string, value: string) {
+		const values = this.values.get(key);
+		if (values == null) {
+			this.values.set(key, [value]);
+		} else {
+			values.push(value);
+		}
+	}
+
+	/** The value of a key that appears exactly once, and otherwise undefined */
+	public get(key: string): string | undefined {
+		const values = this.values.get(key);
+		return values?.length === 1 ? values[0] : undefined;
+	}
+
+	public count(key: string) {
+		return this.values.get(key)?.length ?? 0;
+	}
+}
+
+/** A client in the reply to `status 3` */
+export interface VpnStatusClient {
+	clientId: number;
+	commonName: string;
+	/** Empty until the client has been authorised and connected */
+	virtualAddress: string;
+	/** `UNDEF` until the client has sent its credentials */
+	username: string;
+	bytesReceived: number;
+	bytesSent: number;
+}
 
 const VpnLogLevels = {
 	D: 'debug',
@@ -163,6 +171,78 @@ export const ensurePrivateDirectory = async (dir: string) => {
 	}
 };
 
+type PendingCommand = {
+	command: string;
+	reject: (err: Error) => void;
+	timer: NodeJS.Timeout;
+} & (
+	| { multiline: false; resolve: (reply: string) => void }
+	| { multiline: true; lines: string[]; resolve: (lines: string[]) => void }
+);
+
+// Ids and byte counts, which openvpn prints as unsigned decimal integers
+const unsignedInt = z.string().regex(/^\d+$/).transform(Number).pipe(z.int());
+const unsignedIntValidator = z.compile(unsignedInt);
+
+const statusClient = z.compile(
+	z
+		.tuple([
+			z.literal('CLIENT_LIST'),
+			z.string(), // Common Name
+			z.string(), // Real Address
+			z.union([z.literal(''), z.ipv4()]), // Virtual Address
+			z.string(), // Virtual IPv6 Address
+			unsignedInt, // Bytes Received
+			unsignedInt, // Bytes Sent
+			z.string(), // Connected Since
+			z.string(), // Connected Since (time_t)
+			z.string(), // Username
+			unsignedInt, // Client ID
+			z.string(), // Peer ID
+			z.string(), // Data Channel Cipher
+		])
+		.transform((fields): VpnStatusClient => ({
+			clientId: fields[10],
+			commonName: fields[1],
+			virtualAddress: fields[3],
+			bytesReceived: fields[5],
+			bytesSent: fields[6],
+			username: fields[9],
+		})),
+);
+
+// {clientId},{address},{primary}
+const clientAddress = z.compile(
+	z.tuple([unsignedInt, z.string().min(1), z.enum(['0', '1'])]),
+);
+
+// {clientId},{bytesRx},{bytesTx}
+const clientBytecount = z.compile(
+	z.tuple([unsignedInt, unsignedInt, unsignedInt]),
+);
+
+const parseStatus = (lines: string[]) => {
+	const clients: VpnStatusClient[] = [];
+	for (const line of lines) {
+		const fields = line.split('\t');
+		if (fields[0] !== 'CLIENT_LIST') {
+			continue;
+		}
+		const client = statusClient.safeParse(fields);
+		if (!client.success) {
+			throw new Error(`unexpected status line: ${line}`);
+		}
+		clients.push(client.data);
+	}
+	return clients;
+};
+
+/** Hides passwords from the management output that is logged in verbose mode */
+const redact = (line: string) =>
+	line.startsWith('>CLIENT:ENV,password=')
+		? '>CLIENT:ENV,password=[redacted]'
+		: line;
+
 export declare interface VpnManagerEvents {
 	on(event: 'process:error', callback?: (err: Error) => void): this;
 	on(
@@ -177,28 +257,20 @@ export declare interface VpnManagerEvents {
 		callback?: (level: ValueOf<typeof VpnLogLevels>, message: string) => void,
 	): this;
 	on(
-		event: 'client:connect',
-		callback?: (
-			clientId: number,
-			keyId: number,
-			data: VpnClientConnectData,
-		) => void,
+		event: 'client:connect' | 'client:reauth',
+		callback?: (clientId: number, keyId: number, env: ClientEnv) => void,
 	): this;
 	on(
 		event: 'client:address',
 		callback?: (clientId: number, address: string, primary: boolean) => void,
 	): this;
 	on(
-		event: 'client:established',
-		callback?: (clientId: number, data: VpnClientEstablishedData) => void,
+		event: 'client:established' | 'client:disconnect',
+		callback?: (clientId: number, env: ClientEnv) => void,
 	): this;
 	on(
 		event: 'client:bytecount',
 		callback?: (clientId: number, data: VpnClientBytecountData) => void,
-	): this;
-	on(
-		event: 'client:disconnect',
-		callback?: (clientId: number, data: VpnClientDisconnectData) => void,
 	): this;
 }
 
@@ -206,13 +278,14 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 	private process?: ChildProcess;
 	private socket?: net.Socket;
 	/** Commands awaiting their `SUCCESS:`/`ERROR:` reply, which openvpn sends in order */
-	private readonly pendingCommands: Array<{
-		command: string;
-		resolve: (reply: string) => void;
-		reject: (err: Error) => void;
-		timer: NodeJS.Timeout;
-	}> = [];
+	private readonly pendingCommands: PendingCommand[] = [];
 	private buf = '';
+	/** The `>CLIENT:` notification whose ENV lines are being received */
+	private clientNotification?: {
+		event: string;
+		args: string[];
+		env: ClientEnv;
+	};
 	private readonly pidFile: string;
 	private instanceId: number;
 	private vpnPort: number;
@@ -238,8 +311,6 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 		if (debug) {
 			this.on('manager:data', console.debug);
 		}
-		// subscribe to our own raw data events in order to generate structured events
-		this.on('manager:data', this.dataHandler);
 	}
 
 	private args() {
@@ -276,6 +347,8 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 					]
 				: [this.management.host, `${this.management.port}`]),
 			'--management-hold',
+			// Clients are authorised by answering their >CLIENT:CONNECT notifications
+			'--management-client-auth',
 			'--ifconfig',
 			gateway,
 			this.subnet.second,
@@ -287,11 +360,6 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 			this.subnet.mask,
 			'--push',
 			`route ${gateway}`,
-			'--plugin',
-			'/etc/openvpn/plugins/openvpn-plugin-connect-disconnect-script.so',
-			'/etc/openvpn/scripts/client-connect-disconnect.sh',
-			`${this.instanceId}`,
-			`${VPN_API_PORT}`,
 			// Only enable throttling plugin if both rates are configured
 			...(VPN_DOWNRATE && VPN_UPRATE
 				? [
@@ -305,86 +373,130 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 						...(LEARN_ADDRESS_DEBUG ? ['debug'] : []),
 					]
 				: []),
-			'--plugin',
-			'/etc/openvpn/plugins/openvpn-plugin-auth-script.so',
-			'/etc/openvpn/scripts/auth',
-			`${VPN_API_PORT}`,
 		];
 	}
 
-	private dataHandler = (data: string) => {
-		if (data.startsWith('>LOG:')) {
+	private warn(message: string) {
+		this.emit('log', VpnLogLevels.W, message);
+	}
+
+	/** Handles a line of a real-time notification, which starts with `>` */
+	private handleNotification(line: string) {
+		if (line.startsWith('>LOG:')) {
 			// >LOG:{timestamp},{level},{message}
-			const logData = data.slice(5);
+			const logData = line.slice(5);
 			const [, level, ...message] = logData.split(',');
 			this.emit(
 				'log',
 				VpnLogLevels[(level as keyof typeof VpnLogLevels) || 'n'],
 				message.join(','),
 			);
-		} else if (data.startsWith('>CLIENT:')) {
+		} else if (line.startsWith('>CLIENT:ENV,')) {
+			// >CLIENT:ENV,{key}={value} until >CLIENT:ENV,END
+			const entry = line.slice('>CLIENT:ENV,'.length);
+			const notification = this.clientNotification;
+			if (notification == null) {
+				this.warn(`ignoring an ENV line outside a client notification`);
+				return;
+			}
+			if (entry === 'END') {
+				this.clientNotification = undefined;
+				this.emitClientNotification(notification);
+				return;
+			}
+			const separator = entry.indexOf('=');
+			if (separator === -1) {
+				notification.env.add(entry, '');
+			} else {
+				notification.env.add(
+					entry.slice(0, separator),
+					entry.slice(separator + 1),
+				);
+			}
+		} else if (line.startsWith('>CLIENT:')) {
 			// >CLIENT:{event},{clientId},{...args}
-			// >CLIENT:ENV,{key}={value}
-			// >CLIENT:END
-			const eventData = data.slice('>CLIENT:'.length);
-			for (const eventType of [
-				'ESTABLISHED',
-				'CONNECT',
-				'ADDRESS',
-				'DISCONNECT',
-			]) {
-				if (eventData.startsWith(eventType)) {
-					const [clientId, ...eventArgs] = eventData
-						.slice(eventType.length + 1)
-						.split(',');
-					this.off('manager:data', this.dataHandler);
-					this.on(
-						'manager:data',
-						this.clientEventEmitterFactory(
-							eventType.toLowerCase(),
-							parseInt(clientId, 10),
-							eventArgs,
-						),
+			const [event, ...args] = line.slice('>CLIENT:'.length).split(',');
+			if (this.clientNotification != null) {
+				this.warn(
+					`dropping an unfinished >CLIENT:${this.clientNotification.event} notification`,
+				);
+				this.clientNotification = undefined;
+			}
+			if (event === 'ADDRESS') {
+				// >CLIENT:ADDRESS,{clientId},{address},{primary}, which has no ENV lines
+				const address = clientAddress.safeParse(args);
+				if (!address.success) {
+					this.warn(`ignoring an invalid notification: ${line}`);
+					return;
+				}
+				const [clientId, ip, primary] = address.data;
+				this.emit('client:address', clientId, ip, primary === '1');
+				return;
+			}
+			this.clientNotification = { event, args, env: new ClientEnv() };
+		} else if (line.startsWith('>BYTECOUNT_CLI:')) {
+			// >BYTECOUNT_CLI:{clientId},{bytesRx},{bytesTx}
+			const bytecount = clientBytecount.safeParse(
+				line.slice('>BYTECOUNT_CLI:'.length).split(','),
+			);
+			if (!bytecount.success) {
+				this.warn(`ignoring an invalid notification: ${line}`);
+				return;
+			}
+			const [clientId, bytesReceived, bytesSent] = bytecount.data;
+			this.emit('client:bytecount', clientId, {
+				bytes_received: bytesReceived,
+				bytes_sent: bytesSent,
+			});
+		}
+	}
+
+	private emitClientNotification({
+		event,
+		args,
+		env,
+	}: {
+		event: string;
+		args: string[];
+		env: ClientEnv;
+	}) {
+		const parsedClientId = unsignedIntValidator.safeParse(args[0]);
+		if (!parsedClientId.success) {
+			this.warn(
+				`ignoring >CLIENT:${event} with an invalid client id: ${args[0]}`,
+			);
+			return;
+		}
+		const clientId = parsedClientId.data;
+		switch (event) {
+			case 'CONNECT':
+			case 'REAUTH': {
+				// >CLIENT:{CONNECT|REAUTH},{clientId},{keyId}
+				const keyId = unsignedIntValidator.safeParse(args[1]);
+				if (!keyId.success) {
+					this.warn(
+						`ignoring >CLIENT:${event} with an invalid key id: client_id=${clientId} key_id=${args[1]}`,
 					);
 					return;
 				}
+				this.emit(
+					event === 'CONNECT' ? 'client:connect' : 'client:reauth',
+					clientId,
+					keyId.data,
+					env,
+				);
+				break;
 			}
-		} else if (data.startsWith('>BYTECOUNT_CLI:')) {
-			// >BYTECOUNT_CLI:{clientId},{bytesRx},{bytesTx}
-			const [clientId, bytesReceived, bytesSent] = data
-				.slice('>BYTECOUNT_CLI:'.length)
-				.split(',');
-			this.emit('client:bytecount', parseInt(clientId, 10), {
-				bytes_received: parseInt(bytesReceived, 10),
-				bytes_sent: parseInt(bytesSent, 10),
-			});
+			case 'ESTABLISHED':
+				this.emit('client:established', clientId, env);
+				break;
+			case 'DISCONNECT':
+				this.emit('client:disconnect', clientId, env);
+				break;
+			default:
+			// Notifications that aren't used, such as CR_RESPONSE
 		}
-	};
-
-	private clientEventEmitterFactory = (
-		eventName: string,
-		clientId: number,
-		eventArgs: string[] = [],
-	) => {
-		const env: { [key: string]: number | string } = {};
-		const emitter = (data: string) => {
-			if (data.startsWith('>CLIENT:ENV') && data !== '>CLIENT:ENV,END') {
-				// >CLIENT:ENV,key=val
-				const envData = data.slice('>CLIENT:ENV'.length + 1);
-				const [key, val] = envData.split('=');
-				env[key] = val;
-			} else {
-				this.off('manager:data', emitter);
-				this.on('manager:data', this.dataHandler);
-				this.emit(`client:${eventName}`, clientId, ...eventArgs, env);
-				// re-emit the last message if it was not `CLIENT:ENV,END`
-				if (data !== '>CLIENT:ENV,END') {
-					this.emit('manager:data', data);
-				}
-			}
-		};
-		return emitter;
-	};
+	}
 
 	private async killOrphan() {
 		try {
@@ -507,6 +619,7 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 		socket.on('close', () => {
 			this.socket = undefined;
 			this.buf = '';
+			this.clientNotification = undefined;
 			for (const { command, reject, timer } of this.pendingCommands.splice(0)) {
 				timers.clearTimeout(timer);
 				reject(
@@ -521,19 +634,38 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 		this.emit('manager:connect');
 	}
 
-	public disconnect() {
-		this.socket?.destroy();
+	/** Closes the management connection, resolving once it has closed and `manager:close` was emitted */
+	public async disconnect() {
+		const { socket } = this;
+		if (socket == null || socket.closed) {
+			return;
+		}
+		const closed = once(socket, 'close');
+		socket.destroy();
+		await closed;
 	}
 
 	private onManagementData = (data: string) => {
 		const lines = (this.buf + data).split(/\r?\n/);
 		this.buf = lines.pop()!;
-		for (const rawLine of lines) {
-			const line = rawLine.trim();
-			// Replies are matched here rather than in `dataHandler`, which is swapped out while
-			// a `>CLIENT:` block is being collected
-			if (line.startsWith('SUCCESS:') || line.startsWith('ERROR:')) {
-				const pending = this.pendingCommands.shift();
+		for (const line of lines) {
+			this.emit('manager:data', redact(line));
+			if (line.startsWith('>')) {
+				// Real-time notifications can arrive at any time, except within a multi-line reply
+				this.handleNotification(line);
+				continue;
+			}
+			const pending = this.pendingCommands[0];
+			if (pending?.multiline === true) {
+				if (line === 'END') {
+					this.pendingCommands.shift();
+					timers.clearTimeout(pending.timer);
+					pending.resolve(pending.lines);
+				} else {
+					pending.lines.push(line);
+				}
+			} else if (line.startsWith('SUCCESS:') || line.startsWith('ERROR:')) {
+				this.pendingCommands.shift();
 				if (pending != null) {
 					timers.clearTimeout(pending.timer);
 					if (line.startsWith('SUCCESS:')) {
@@ -543,7 +675,6 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 					}
 				}
 			}
-			this.emit('manager:data', line);
 		}
 	};
 
@@ -555,33 +686,105 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 	 * `quit`) would take the next command's reply, so don't send those through here
 	 */
 	public exec(command: string, timeout = COMMAND_TIMEOUT): Promise<string> {
+		const { promise, resolve, reject } = Promise.withResolvers<string>();
+		this.send(command, timeout, reject, (timer) => ({
+			command,
+			multiline: false,
+			resolve,
+			reject,
+			timer,
+		}));
+		return promise;
+	}
+
+	/**
+	 * Sends a management command whose reply is the lines up to `END`, such as `status`, and
+	 * resolves with what `handle` returns for those lines. `handle` runs as soon as `END` is
+	 * read, before any notification that follows it is handled.
+	 */
+	private execMultiline<T>(
+		command: string,
+		handle: (lines: string[]) => T,
+		timeout = COMMAND_TIMEOUT,
+	): Promise<T> {
+		const { promise, resolve, reject } = Promise.withResolvers<T>();
+		this.send(command, timeout, reject, (timer) => ({
+			command,
+			multiline: true,
+			lines: [],
+			resolve: (lines) => {
+				try {
+					resolve(handle(lines));
+				} catch (err) {
+					reject(err);
+				}
+			},
+			reject,
+			timer,
+		}));
+		return promise;
+	}
+
+	private send(
+		command: string,
+		timeout: number,
+		reject: (err: Error) => void,
+		createPending: (timer: NodeJS.Timeout) => PendingCommand,
+	) {
 		// openvpn ignores empty lines and comments without replying
 		if (/[\r\n]|^\s*(?:[#;]|$)/.test(command)) {
-			return Promise.reject(
+			reject(
 				new Error(
 					'management commands must be a single line that is not empty or a comment',
 				),
 			);
+			return;
 		}
 		const socket = this.socket;
 		if (socket?.writable !== true) {
-			return Promise.reject(
-				new Error('not connected to the management interface'),
-			);
+			reject(new Error('not connected to the management interface'));
+			return;
 		}
-		const { promise, resolve, reject } = Promise.withResolvers<string>();
 		// A command that times out keeps its place in the queue so that its late reply isn't
 		// matched to the next command; settling the promise again is a no-op
 		const timer = timers.setTimeout(() => {
 			reject(new TimeoutError(`no reply to '${command}' within ${timeout}ms`));
 		}, timeout);
-		this.pendingCommands.push({ command, resolve, reject, timer });
+		this.pendingCommands.push(createPending(timer));
 		socket.write(`${command}\n`);
-		return promise;
+	}
+
+	/**
+	 * Lists openvpn's clients, including those still waiting to be authorised. `onClients` is
+	 * called with them as soon as the reply has been read, so that the notifications that follow it
+	 * are handled after it, in the order openvpn sent them
+	 */
+	public async status(
+		onClients?: (clients: VpnStatusClient[]) => void,
+	): Promise<VpnStatusClient[]> {
+		return await this.execMultiline('status 3', (lines) => {
+			const clients = parseStatus(lines);
+			onClients?.(clients);
+			return clients;
+		});
+	}
+
+	/** Disconnects a client by its id */
+	public async killClientId(clientId: number) {
+		await this.exec(`client-kill ${clientId}`);
 	}
 
 	public async enableLogging() {
 		await this.exec('log on all');
+	}
+
+	/**
+	 * Limits the ENV lines of `>CLIENT:` notifications to the ones that are needed (username,
+	 * password, byte counts and duration among them), which keeps openvpn from spending time
+	 * writing the rest
+	 */
+	public async enableClientEnvFilter() {
+		await this.exec('env-filter 2');
 	}
 
 	public async enableBytecountReporting(interval: number) {
@@ -630,9 +833,5 @@ export class VpnManager extends EventEmitter implements VpnManagerEvents {
 			this.off('manager:data', onData);
 			this.off('manager:close', onClose);
 		}
-	}
-
-	public async killClient(cn: string) {
-		await this.exec(`kill ${cn}`);
 	}
 }
