@@ -1,4 +1,17 @@
 - commits:
+    - subject: Update dependency balena-sdk to v23.4.2
+      hash: 65bfc1d0632b43557bbbdd2dc4d19d5780a999c2
+      body: |
+        Update balena-sdk from 23.4.1 to 23.4.2
+      footer:
+        Change-type: patch
+        change-type: patch
+      author: balena-renovate[bot]
+      nested: []
+  version: 12.8.8
+  title: ""
+  date: 2027-01-02T01:17:58.527Z
+- commits:
     - subject: Update rust:1-trixie Docker digest to 6b610a3
       hash: 8e8e928a83bf08f3407081803aeca1ba52a4ff97
       body: |
